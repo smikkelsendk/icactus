@@ -1,0 +1,97 @@
+# WebAssembly build (make wasm), all builds: GNU qsort_r under Emscripten; OpenMP call
+# guarded; a bool printed as int64 cast (wasm32 varargs read 8 bytes); paffy chain ties
+# broken by input order, not heap address (allocator-dependent).
+diff --git a/cactus/hal/impl/hal.c b/cactus/hal/impl/hal.c
+index cda9544..f429e66 100644
+--- a/cactus/hal/impl/hal.c
++++ b/cactus/hal/impl/hal.c
+@@ -120,7 +120,7 @@ static char *writeSegment(Segment *segment, void *extraArg) {
+     assert(sequence != NULL);
+     Name eventName = event_getName(segment_getEvent(segment));
+     if (referenceSegment != segment && eventName != globalReferenceEventName) { //Is a top segment
+-        return stString_print("a\t%" PRIi64 "\t%" PRIi64 "\t%" PRIi64 "\t%" PRIi64 "\n", segment_getStart(segment) - sequence_getStart(sequence), segment_getLength(segment), segment_getName(referenceSegment), segment_getStrand(referenceSegment));
++        return stString_print("a\t%" PRIi64 "\t%" PRIi64 "\t%" PRIi64 "\t%" PRIi64 "\n", segment_getStart(segment) - sequence_getStart(sequence), segment_getLength(segment), segment_getName(referenceSegment), (int64_t)segment_getStrand(referenceSegment));
+     } else {
+         //Is a bottom segment
+         return stString_print("a\t%" PRIi64 "\t%" PRIi64 "\t%" PRIi64 "\n", segment_getName(segment), segment_getStart(segment) - sequence_getStart(sequence), segment_getLength(segment));
+diff --git a/cactus/pipeline/cactus_consolidated.c b/cactus/pipeline/cactus_consolidated.c
+index a334111..d8c2225 100644
+--- a/cactus/pipeline/cactus_consolidated.c
++++ b/cactus/pipeline/cactus_consolidated.c
+@@ -502,7 +502,9 @@ int main(int argc, char *argv[]) {
+                 int num_threads = 0;
+                 int si = sscanf(optarg, "%d", &num_threads);
+                 assert(si == 1 && num_threads > 0);
++#if defined(_OPENMP)
+                 omp_set_num_threads(num_threads);
++#endif
+                 break;
+             }
+             case 'h':
+diff --git a/paffy/impl/chaining.c b/paffy/impl/chaining.c
+index f388fb9..d138b80 100644
+--- a/paffy/impl/chaining.c
++++ b/paffy/impl/chaining.c
+@@ -43,7 +43,7 @@ static int paf_cmp_by_query_location(const void *a, const void *b) {
+     if(i == 0) i = intcmp(p1->target_start, p2->target_start);
+     if(i == 0) i = intcmp(p1->target_end, p2->target_end);
+     if(i == 0) {
+-        i = intcmp((int64_t)p1, (int64_t)p2);
++        i = intcmp(p1->order, p2->order);
+     }
+     return i;
+ }
+@@ -76,8 +76,8 @@ static int chain_cmp_by_location(const void *a, const void *b) {
+                 // active-set / predecessor-scan order is independent of layout.
+                 if(i == 0) i = intcmp(p1->query_start, p2->query_start);
+                 if(i == 0) i = intcmp(p1->target_start, p2->target_start);
+-                if(i == 0) { // exact-duplicate pafs only (immaterial)
+-                    i = intcmp((int64_t)p1, (int64_t)p2);
++                if(i == 0) { // exact-duplicate pafs only: the input's order
++                    i = intcmp(p1->order, p2->order);
+                 }
+             }
+         }
+@@ -99,7 +99,7 @@ static int chain_cmp_by_score(const void *a, const void *b) {
+         if(i == 0) i = intcmp(p1->target_start, p2->target_start);
+         if(i == 0) i = intcmp(p1->query_end, p2->query_end);
+         if(i == 0) i = intcmp(p1->target_end, p2->target_end);
+-        if(i == 0) i = intcmp((int64_t)c1, (int64_t)c2);
++        if(i == 0) i = intcmp(p1->order, p2->order);
+     }
+     return i;
+ }
+@@ -319,6 +319,7 @@ stList *paf_chain(stList *pafs, int64_t (*gap_cost)(int64_t, int64_t, void *), v
+     stHash *pafs_to_trims = stHash_construct2(NULL, (void (*)(void *))stIntTuple_destruct);
+     for(int64_t i=0; i<stList_length(pafs); i++) {
+         Paf *p = stList_get(pafs, i);
++        p->order = i;
+         assert(percentage_to_trim >= 0 && percentage_to_trim <= 1.0);
+         int64_t max_query_trim = (p->query_end - p->query_start) * percentage_to_trim;
+         int64_t max_target_trim = (p->target_end - p->target_start) * percentage_to_trim;
+diff --git a/paffy/inc/paf.h b/paffy/inc/paf.h
+index 20513a5..b1cc026 100644
+--- a/paffy/inc/paf.h
++++ b/paffy/inc/paf.h
+@@ -106,6 +106,8 @@ typedef struct _paf {
+     int64_t chain_score; // a tag to indicate the score the of chain the paf belongs to, uses s1 tag
+     bool same_strand; // If 0 then query substring is reverse complement with respect to the target    
+     char type; // is 'P' primary / 'S' secondary / 'I' inversion
++    int64_t order; // paf_chain: the record's place in its input, the last tiebreak (not a heap
++                   // address, whose order depends on the allocator: glibc's, mimalloc's in WebAssembly)
+ } Paf;
+ 
+ /*
+diff --git a/sonLib/inc/safesort.h b/sonLib/inc/safesort.h
+index e3158d9..785631b 100644
+--- a/sonLib/inc/safesort.h
++++ b/sonLib/inc/safesort.h
+@@ -11,7 +11,7 @@
+ #ifndef SAFESORT_H
+ #define SAFESORT_H
+ 
+-#ifdef __linux__
++#if defined(__linux__) || defined(__EMSCRIPTEN__)
+ /* linux version */
+ #define _GNU_SOURCE
+ #include <stdlib.h>

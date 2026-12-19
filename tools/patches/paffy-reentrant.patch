@@ -1,0 +1,48 @@
+diff -ru a/paffy/impl/fasta_chunk.c b/paffy/impl/fasta_chunk.c
+--- a/paffy/impl/fasta_chunk.c	2026-12-15 10:54:40.267390952 +0100
++++ b/paffy/impl/fasta_chunk.c	2026-12-15 10:54:40.301241371 +0100
+@@ -107,6 +107,8 @@
+ }
+ 
+ int faffy_chunk_main(int argc, char *argv[]) {
++    // icactus: options back to their defaults, for a second call in one process
++    chunkFileHandle = NULL; chunksDir = "./temp_fastas"; chunkSize = 10000000; chunkOverlapSize = 100000; chunkNo = 0; tempChunkFile = NULL;
+     time_t startTime = time(NULL);
+ 
+     /*
+diff -ru a/paffy/impl/fasta_extract.c b/paffy/impl/fasta_extract.c
+--- a/paffy/impl/fasta_extract.c	2026-12-15 10:54:40.270526009 +0100
++++ b/paffy/impl/fasta_extract.c	2026-12-15 10:54:40.301591366 +0100
+@@ -69,6 +69,8 @@
+ }
+ 
+ int faffy_extract_main(int argc, char *argv[]) {
++    // icactus: options back to their defaults, for a second call in one process
++    flank = 10; min_size = 100;
+     time_t startTime = time(NULL);
+ 
+     /*
+diff -ru a/paffy/impl/paf_chain.c b/paffy/impl/paf_chain.c
+--- a/paffy/impl/paf_chain.c	2026-12-15 10:54:40.274066902 +0100
++++ b/paffy/impl/paf_chain.c	2026-12-15 10:54:40.301621254 +0100
+@@ -45,6 +45,8 @@
+ }
+ 
+ int paffy_chain_main(int argc, char *argv[]) {
++    // icactus: options back to their defaults, for a second call in one process
++    max_gap_length = 1000000; percentage_to_trim = 1.0; chain_gap_open = 5000; chain_gap_extend = 1;
+     time_t startTime = time(NULL);
+ 
+     /*
+diff -ru a/paffy/impl/paf_trim.c b/paffy/impl/paf_trim.c
+--- a/paffy/impl/paf_trim.c	2026-12-15 10:54:40.278575069 +0100
++++ b/paffy/impl/paf_trim.c	2026-12-15 10:54:40.301640650 +0100
+@@ -36,6 +36,8 @@
+  }
+ 
+  int paffy_trim_main(int argc, char *argv[]) {
++    // icactus: options back to their defaults, for a second call in one process
++    trim_end_fraction = 1.0; trim_by_identity = 1; trim_by_identity_fraction = 0.05;
+      time_t startTime = time(NULL);
+ 
+      /*

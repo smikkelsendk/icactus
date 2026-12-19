@@ -1,0 +1,123 @@
+diff -ru a/cactus/caf/impl/caf.c b/cactus/caf/impl/caf.c
+--- a/cactus/caf/impl/caf.c	2026-12-15 10:59:17.058984523 +0100
++++ b/cactus/caf/impl/caf.c	2026-12-15 10:59:17.134646125 +0100
+@@ -1,3 +1,4 @@
++#include <unistd.h>
+ #include "cactus.h"
+ #include "sonLib.h"
+ #include "stCaf.h"
+@@ -609,9 +610,9 @@
+     }
+ 
+     if (tempFile1 != NULL) {
+-        st_system("rm %s", tempFile1);
++        unlink(tempFile1); // icactus: not through a shell
+     }
+     if (tempFile2 != NULL) {
+-        st_system("rm %s", tempFile2);
++        unlink(tempFile2);
+     }
+ }
+diff -ru a/cactus/caf/impl/pinchIterator.c b/cactus/caf/impl/pinchIterator.c
+--- a/cactus/caf/impl/pinchIterator.c	2026-12-15 10:59:17.068832537 +0100
++++ b/cactus/caf/impl/pinchIterator.c	2026-12-15 10:59:17.134927271 +0100
+@@ -141,18 +141,58 @@
+     return pinchIterator;
+ }
+ 
++/* icactus: in this process instead of through awk | sort | cut, in the same
++ * order as `LC_ALL=C sort -s -k1,1nr` on the AS:i score (0 without one):
++ * highest score first, lines of equal score in their order in the file */
++typedef struct {
++    char *line;
++    int64_t score, index;
++} ScoredLine;
++
++static int scoredLine_cmp(const void *a, const void *b) {
++    const ScoredLine *x = a, *y = b;
++    if (x->score != y->score) return x->score > y->score ? -1 : 1;
++    return x->index < y->index ? -1 : (x->index > y->index ? 1 : 0);
++}
++
++static int64_t line_score(const char *line) {
++    const char *p = line;
++    for (int col = 1; *p != '\0' && *p != '\n'; col++) { // columns 13 on, as the awk script
++        const char *end = p + strcspn(p, "\t\n");
++        if (col >= 13 && end - p >= 5 && strncmp(p, "AS:i:", 5) == 0) return strtoll(p + 5, NULL, 10);
++        p = *end == '\t' ? end + 1 : end;
++    }
++    return 0;
++}
++
+ void stPinchIterator_sortFileByScoreInDescendingOrder(const char *alignmentFile, const char *sortedFile) {
+-    // The AS tag has no fixed column for sort to key on, so a copy of the score goes in front of each line, which
+-    // is sorted on it and then cut off again.  Each step is its own command so that a failure is not hidden by a pipe
+-    char *keyedFile = stString_print("%s.keyed", sortedFile);
+-    if (st_system("awk 'BEGIN { FS = OFS = \"\\t\" } { s = 0; for (i = 13; i <= NF; i++) if (substr($i, 1, 5) == \"AS:i:\") "
+-                  "{ s = substr($i, 6); break } print s, $0 }' %s > %s", alignmentFile, keyedFile) != 0 ||
+-        st_system("LC_ALL=C sort -s -k1,1nr -o %s %s", keyedFile, keyedFile) != 0 ||
+-        st_system("cut -f 2- %s > %s", keyedFile, sortedFile) != 0) {
+-        st_errAbort("Encountered an error when sorting the alignments in file: %s\n", alignmentFile);
++    FILE *in = fopen(alignmentFile, "r");
++    if (in == NULL) st_errAbort("Encountered an error when sorting the alignments in file: %s\n", alignmentFile);
++    int64_t n = 0, cap = 1024;
++    ScoredLine *lines = st_malloc(cap * sizeof(ScoredLine));
++    char *line = NULL;
++    size_t line_cap = 0;
++    ssize_t len;
++    while ((len = getline(&line, &line_cap, in)) > 0) {
++        if (n == cap) lines = st_realloc(lines, (cap *= 2) * sizeof(ScoredLine));
++        lines[n].line = stString_copy(line);
++        lines[n].score = line_score(line);
++        lines[n].index = n;
++        n++;
++    }
++    free(line);
++    fclose(in);
++    qsort(lines, n, sizeof(ScoredLine), scoredLine_cmp);
++    FILE *out = fopen(sortedFile, "w");
++    if (out == NULL) st_errAbort("Encountered an error when sorting the alignments in file: %s\n", alignmentFile);
++    for (int64_t i = 0; i < n; i++) {
++        fputs(lines[i].line, out);
++        size_t l = strlen(lines[i].line);
++        if (l == 0 || lines[i].line[l - 1] != '\n') fputc('\n', out); // as cut, which ends every line
++        free(lines[i].line);
+     }
+-    st_system("rm -f %s", keyedFile);
+-    free(keyedFile);
++    free(lines);
++    if (fclose(out) != 0) st_errAbort("Encountered an error when sorting the alignments in file: %s\n", alignmentFile);
+ }
+ 
+ stSortedSetIterator *startAlignmentStackForAlignedPairs(stSortedSetIterator *it) {
+diff -ru a/cactus/pipeline/cactus_consolidated.c b/cactus/pipeline/cactus_consolidated.c
+--- a/cactus/pipeline/cactus_consolidated.c	2026-12-15 10:59:17.085208420 +0100
++++ b/cactus/pipeline/cactus_consolidated.c	2026-12-15 10:59:17.134839836 +0100
+@@ -792,12 +792,12 @@
+     //Cleanup
+     //////////////////////////////////////////////
+ 
+-    st_system("rm %s", alignmentsFile);
++    unlink(alignmentsFile); // icactus: not through a shell
+     if(secondaryAlignmentsFile != NULL) {
+-        st_system("rm %s", secondaryAlignmentsFile);
++        unlink(secondaryAlignmentsFile);
+     }
+     if(constraintAlignmentsFile != NULL) {
+-        st_system("rm %s", constraintAlignmentsFile);
++        unlink(constraintAlignmentsFile);
+     }
+     st_logInfo("Cactus consolidated is done!, %" PRIi64 " seconds have elapsed\n", time(NULL) - startTime);
+ 
+diff -ru a/cactus/preprocessor/cactus_sanitizeFastaHeaders.c b/cactus/preprocessor/cactus_sanitizeFastaHeaders.c
+--- a/cactus/preprocessor/cactus_sanitizeFastaHeaders.c	2026-12-15 10:59:17.101469434 +0100
++++ b/cactus/preprocessor/cactus_sanitizeFastaHeaders.c	2026-12-15 10:59:17.134980935 +0100
+@@ -179,6 +179,8 @@
+ }
+ 
+ int main(int argc, char *argv[]) {
++    strip_pounds = false; // icactus: back to the defaults, for a second call in one process
++    convert_range = false;
+     if(argc != 3 && argc != 4) {
+         usage();
+         return 1;

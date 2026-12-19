@@ -1,0 +1,147 @@
+# icactus: the option statics of the paffy/faffy steps and the sanitizer are
+# per thread, so that steps can run in threads of one process at once; so is
+# sonLib's log level (OpenMP workers, which set none, see the last one set).
+diff -ru a/cactus/preprocessor/cactus_sanitizeFastaHeaders.c b/cactus/preprocessor/cactus_sanitizeFastaHeaders.c
+--- a/cactus/preprocessor/cactus_sanitizeFastaHeaders.c	2026-12-15 14:14:31.162633661 +0100
++++ b/cactus/preprocessor/cactus_sanitizeFastaHeaders.c	2026-12-15 14:14:37.078227715 +0100
+@@ -27,10 +27,10 @@
+     fprintf(stderr, "-p: add pangenome-specific processing to strip everything before (up to) last occurrence of # (after any id=EVENT| prefix)\n");
+ }
+ 
+-static stSet* header_set = NULL;
+-static bool strip_pounds = false;
+-static bool convert_range = false;
+-static char mask_table[256];
++static __thread stSet* header_set = NULL;
++static __thread bool strip_pounds = false;
++static __thread bool convert_range = false;
++static __thread char mask_table[256];
+ 
+ void init_mask_table() {
+     char* valid_bases = "acgtn";
+diff -ru a/paffy/impl/fasta_chunk.c b/paffy/impl/fasta_chunk.c
+--- a/paffy/impl/fasta_chunk.c	2026-12-15 14:14:31.160493992 +0100
++++ b/paffy/impl/fasta_chunk.c	2026-12-15 14:14:37.075979085 +0100
+@@ -16,13 +16,13 @@
+ #include "commonC.h"
+ #include "sonLib.h"
+ 
+-static FILE *chunkFileHandle = NULL;
+-static const char *chunksDir = "./temp_fastas";
+-static int64_t chunkSize = 10000000;
+-static int64_t chunkOverlapSize = 100000;
+-static int64_t chunkNo = 0;
+-static int64_t chunkRemaining; // must be initialized
+-static char *tempChunkFile = NULL;
++static __thread FILE *chunkFileHandle = NULL;
++static __thread const char *chunksDir = "./temp_fastas";
++static __thread int64_t chunkSize = 10000000;
++static __thread int64_t chunkOverlapSize = 100000;
++static __thread int64_t chunkNo = 0;
++static __thread int64_t chunkRemaining; // must be initialized
++static __thread char *tempChunkFile = NULL;
+ 
+ static void usage(void) {
+     fprintf(stderr, "faffy chunk [fasta_file]xN [options], version 0.1\n");
+diff -ru a/paffy/impl/fasta_extract.c b/paffy/impl/fasta_extract.c
+--- a/paffy/impl/fasta_extract.c	2026-12-15 14:14:31.160554893 +0100
++++ b/paffy/impl/fasta_extract.c	2026-12-15 14:14:37.076051187 +0100
+@@ -15,8 +15,8 @@
+ #include "commonC.h"
+ #include "sonLib.h"
+ 
+-static int64_t flank = 10;
+-static int64_t min_size = 100;
++static __thread int64_t flank = 10;
++static __thread int64_t min_size = 100;
+ 
+ static void usage(void) {
+     fprintf(stderr, "faffy extract [fasta_file]xN [options], version 0.1\n");
+diff -ru a/paffy/impl/paf_chain.c b/paffy/impl/paf_chain.c
+--- a/paffy/impl/paf_chain.c	2026-12-15 14:14:31.160595777 +0100
++++ b/paffy/impl/paf_chain.c	2026-12-15 14:14:37.076103599 +0100
+@@ -14,10 +14,10 @@
+ #include <getopt.h>
+ #include <time.h>
+ 
+-static int64_t max_gap_length = 1000000;
+-static float percentage_to_trim = 1.0; // By default allow maximal overlap
+-static int64_t chain_gap_open = 5000;
+-static int64_t chain_gap_extend = 1;
++static __thread int64_t max_gap_length = 1000000;
++static __thread float percentage_to_trim = 1.0; // By default allow maximal overlap
++static __thread int64_t chain_gap_open = 5000;
++static __thread int64_t chain_gap_extend = 1;
+ 
+ static void usage(void) {
+     fprintf(stderr, "paffy chain [options], version 0.1\n");
+diff -ru a/paffy/impl/paf_trim.c b/paffy/impl/paf_trim.c
+--- a/paffy/impl/paf_trim.c	2026-12-15 14:14:31.160630651 +0100
++++ b/paffy/impl/paf_trim.c	2026-12-15 14:14:37.076145978 +0100
+@@ -11,9 +11,9 @@
+ #include <getopt.h>
+ #include <time.h>
+ 
+-static float trim_end_fraction = 1.0;
+-static float trim_by_identity = 1;
+-static float trim_by_identity_fraction = 0.05;
++static __thread float trim_end_fraction = 1.0;
++static __thread float trim_by_identity = 1;
++static __thread float trim_by_identity_fraction = 0.05;
+ 
+ static void usage(void) {
+      fprintf(stderr, "paffy trim [options], version 0.1\n");
+diff -ru a/sonLib/impl/sonLibCommon.c b/sonLib/impl/sonLibCommon.c
+--- a/sonLib/impl/sonLibCommon.c	2026-12-15 14:26:41.975988783 +0100
++++ b/sonLib/impl/sonLibCommon.c	2026-12-15 14:26:47.243365466 +0100
+@@ -27,7 +27,10 @@
+ #include <execinfo.h>
+ #endif // __GLIBC__
+ 
+-static enum stLogLevel LOG_LEVEL = critical;
++/* icactus: the level is the thread's (steps run in threads of one process);
++ * a thread that set none (an OpenMP worker) has the one set last by any */
++static enum stLogLevel GLOBAL_LOG_LEVEL = critical;
++static __thread int THREAD_LOG_LEVEL = -1;
+ 
+ void *st_malloc(size_t i) {
+     void *j;
+@@ -66,17 +69,17 @@
+             string2[i] = tolower(string2[i]);
+         }
+         if (strcmp(string2, "off") == 0) {
+-            LOG_LEVEL = off;
++            st_setLogLevel(off);
+         } else if (strcmp(string2, "critical") == 0) {
+-            LOG_LEVEL = critical;
++            st_setLogLevel(critical);
+         } else if (strcmp(string2, "error") == 0) {
+-            LOG_LEVEL = error;
++            st_setLogLevel(error);
+         } else if (strcmp(string2, "warning") == 0) {
+-            LOG_LEVEL = warning;
++            st_setLogLevel(warning);
+         } else if (strcmp(string2, "info") == 0) {
+-            LOG_LEVEL = info;
++            st_setLogLevel(info);
+         } else if (strcmp(string2, "debug") == 0) {
+-            LOG_LEVEL = debug;
++            st_setLogLevel(debug);
+         } else {
+             st_errAbort("Unrecognised logging string %s", string);
+         }
+@@ -85,11 +88,12 @@
+ }
+ 
+ void st_setLogLevel(enum stLogLevel level) {
+-    LOG_LEVEL = level;
++    THREAD_LOG_LEVEL = (int)level;
++    __atomic_store_n(&GLOBAL_LOG_LEVEL, level, __ATOMIC_RELAXED);
+ }
+ 
+ enum stLogLevel st_getLogLevel(void) {
+-    return LOG_LEVEL;
++    return THREAD_LOG_LEVEL >= 0 ? (enum stLogLevel)THREAD_LOG_LEVEL : __atomic_load_n(&GLOBAL_LOG_LEVEL, __ATOMIC_RELAXED);
+ }
+ 
+ void st_logCritical(const char *string, ...) {

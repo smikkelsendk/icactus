@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>icactus Web: whole-genome alignment in the browser</title>
+<meta name="description" content="Whole-genome alignment with rearrangements (Progressive Cactus as one program, icactus) running locally in your browser, with Mauve-style LCBs.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%23203a70'/%3E%3Crect x='2' y='3' width='5' height='3' fill='%2364c864'/%3E%3Crect x='8' y='3' width='6' height='3' fill='%23ffb340'/%3E%3Crect x='2' y='10' width='6' height='3' fill='%23ffb340'/%3E%3Crect x='9' y='10' width='5' height='3' fill='%2364c864'/%3E%3Cpath d='M4.5 6.5 L11 9.5 M11 6.5 L4.5 9.5' stroke='%23b8c8e6' stroke-width='0.8'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+<script src="coi.js"></script>
+</head>
+<body>
+<header class="top">
+	<div class="brand">
+		<span class="logo" aria-hidden="true"><i></i><i></i><i></i></span>
+		<div>
+			<h1>icactus <span>Web</span></h1>
+			<p>Whole-genome alignment with rearrangements, running locally in your browser</p>
+		</div>
+	</div>
+	<div class="top-right">
+		<div class="engine" id="engine" title="">
+			<span class="dot"></span><span id="engine-text">Loading…</span>
+		</div>
+	</div>
+</header>
+
+<main>
+	<section class="panel notice" id="isolation" hidden>
+		<h2>This page needs WebAssembly threads</h2>
+		<p class="hint">Browsers allow them only on a cross-origin isolated page. Serve it with <code>make serve</code>
+			(<code>tools/serve.py</code>), or any server that sends <code>Cross-Origin-Opener-Policy: same-origin</code>
+			and <code>Cross-Origin-Embedder-Policy: require-corp</code>.</p>
+	</section>
+
+	<div class="setup">
+		<section class="panel" id="genomes-section">
+			<h2><span class="step">1</span> Genomes</h2>
+			<div class="drop" id="drop">
+				<div class="empty" id="genomes-empty">
+					<b>Drop FASTA files here</b>
+					<p>One file per genome, its chromosomes and plasmids together; <code>.gz</code> is fine.<br>
+						At least two genomes; a browser tab holds about ten of 5 Mb.</p>
+				</div>
+				<table id="genome-table" hidden>
+					<thead><tr><th>Name</th><th>File</th><th class="num">Sequences</th><th class="num">Length</th><th></th></tr></thead>
+					<tbody></tbody>
+				</table>
+				<div class="drop-hint">Drop files to add them</div>
+			</div>
+			<div class="row between">
+				<div class="row">
+					<label class="btn"><input type="file" id="files" multiple accept=".fa,.fasta,.fna,.fas,.gz,.txt" hidden>Open files…</label>
+					<button type="button" class="btn ghost" id="example" title="4 simulated strains of 250 kb">Example genomes</button>
+					<button type="button" class="btn ghost" id="clear">Clear</button>
+				</div>
+				<p class="summary" id="genome-summary">No genomes yet</p>
+			</div>
+
+			<label class="field tree-field">Tree <small>(optional) a rooted Newick tree of the genomes above, branch lengths in substitutions per site;
+				left empty, icactus makes a guide tree from the sequences (Mash distances, neighbour joining)</small>
+				<textarea id="tree" rows="2" spellcheck="false" placeholder="((strainA:0.01,strainB:0.01):0.02,(strainC:0.02,strainD:0.03):0.015);"></textarea>
+			</label>
+			<p class="summary bad" id="tree-msg"></p>
+		</section>
+
+		<section class="panel" id="options-panel">
+			<h2><span class="step">2</span> Options</h2>
+			<div class="grid">
+				<label class="field wide">Mapper
+					<select id="mapper">
+						<option value="auto">Auto: minimap2 for close genomes, pairalign for distant ones</option>
+						<option value="minimap2">minimap2 for every pair: fast, close genomes</option>
+						<option value="pairalign">pairalign for every pair: lastz's method, sensitive</option>
+					</select>
+				</label>
+				<label class="field" title="LCBs (locally collinear blocks) with fewer aligned columns are dropped, as in Mauve's breakpoint elimination">Minimum LCB weight
+					<input type="number" id="lcbweight" min="0" step="100" value="1000">
+				</label>
+				<label class="field">Threads <output id="threads-out">4</output>
+					<input type="range" id="threads" min="1" max="8" value="4">
+				</label>
+			</div>
+			<div class="checks">
+				<label title="Only alignments that reach the root of the tree, as Cactus's hal2maf"><input type="checkbox" id="rootonly"> Root-only MAF</label>
+			</div>
+
+			<div class="cmd"><span>$</span> <code id="cmdline"></code></div>
+
+			<div class="row run">
+				<button type="button" class="btn primary" id="run" disabled>Align</button>
+				<button type="button" class="btn" id="cancel" hidden>Cancel</button>
+				<span class="status" id="status"></span>
+			</div>
+			<details class="log" id="log-box">
+				<summary>Progress log</summary>
+				<pre id="log"></pre>
+			</details>
+		</section>
+	</div>
+
+	<section class="panel" id="results" hidden>
+		<div class="result-head">
+			<h2><span class="step">3</span> Alignment</h2>
+			<div class="row" id="downloads"></div>
+		</div>
+		<div id="summary"></div>
+		<p class="summary" id="tree-used"></p>
+		<h3>Locally collinear blocks</h3>
+		<div id="viewer-wrap">
+			<canvas id="viewer"></canvas>
+			<div id="tooltip" hidden></div>
+		</div>
+		<p class="hint">Each genome is a track; each colour is one LCB, a region in the same order in every genome that has it.
+			Above the line: forward; below: reverse complement · scroll to zoom, drag to move, double-click to reset ·
+			point at a block for its coordinates, click it for its alignment</p>
+		<div id="aln" hidden></div>
+	</section>
+</main>
+
+<footer>
+	<p><b>Your genomes never leave your computer:</b> the aligner runs in this page as WebAssembly, with the same results as the native icactus.</p>
+	<p>icactus is derived from <a href="https://github.com/ComparativeGenomicsToolkit/cactus" rel="noopener">Progressive Cactus</a> 4.0.0,
+		as one program, with <a href="https://github.com/lh3/minimap2" rel="noopener">minimap2</a> and its own pairalign as mappers,
+		and LCBs and XMFA as in <a href="https://darlinglab.org/mauve/" rel="noopener">Mauve</a>. It is not byte-compatible with Cactus,
+		and it is an independent project, not an official Cactus release.
+		Please cite Cactus: Armstrong et al. 2020, <i>Nature</i> 587:246-251; and for LCBs, Darling et al. 2010, <i>PLoS ONE</i> 5:e11147.
+		The XMFA and its backbone open in Mauve's viewer, next to the FASTA files.</p>
+</footer>
+
+<script src="lcbview.js"></script>
+<script src="alnview.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

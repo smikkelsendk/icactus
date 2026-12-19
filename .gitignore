@@ -1,0 +1,7 @@
+build/
+build-wasm/
+web/icactus.js
+web/icactus.wasm
+tests/out/
+__pycache__/
+*.work/

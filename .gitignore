@@ -5,3 +5,5 @@ web/icactus.wasm
 tests/out/
 __pycache__/
 *.work/
+build-asan/
+build-tsan/

@@ -59,6 +59,53 @@ run example "$OUT/example.txt"
 # five simulated mammal chromosome pieces (Cactus's own test data)
 run evolverMammals tests/data/evolverMammals.txt
 
+# inputs that once failed or went wrong
+echo "inputs:"
+I=$OUT/inputs
+mkdir -p "$I"
+three() { printf 'strainA %s\nstrainB %s\nstrainC %s\n' "$1" "$2" "$3"; }
+three web/examples/strainA.fa web/examples/strainB.fa web/examples/strainC.fa > "$I/plain.txt"
+"$ICACTUS" align -t 4 "$I/plain.txt" "$I/plain.maf" > "$I/plain.log" 2>&1 || bad "three genomes failed (see $I/plain.log)"
+same_maf() { grep -v '^#' "$1" | cmp -s - "$2.nohead" ; }
+grep -v '^#' "$I/plain.maf" > "$I/plain.maf.nohead"
+for g in A B C; do
+	gzip -c web/examples/strain$g.fa > "$I/$g.fa.gz"
+	sed 's/$/\r/' web/examples/strain$g.fa > "$I/$g.crlf.fa"
+done
+three "$I/A.fa.gz" "$I/B.fa.gz" "$I/C.fa.gz" > "$I/gz.txt"
+three "$I/A.crlf.fa" "$I/B.crlf.fa" "$I/C.crlf.fa" > "$I/crlf.txt"
+for kind in gz crlf; do
+	if "$ICACTUS" align -t 4 "$I/$kind.txt" "$I/$kind.maf" > "$I/$kind.log" 2>&1 && same_maf "$I/$kind.maf" "$I/plain.maf"; then
+		ok "$kind genomes: the same MAF as plain ones"
+	else
+		bad "$kind genomes (see $I/$kind.log)"
+	fi
+done
+# identical genomes: a guide tree with all of them
+three web/examples/strainA.fa web/examples/strainA.fa web/examples/strainA.fa > "$I/same.txt"
+if "$ICACTUS" align -t 4 "$I/same.txt" "$I/same.maf" > "$I/same.log" 2>&1; then
+	ok "identical genomes"
+else
+	bad "identical genomes (see $I/same.log)"
+fi
+# a genome not in the tree: a warning
+{ echo '(strainA:0.1,strainB:0.1);'; cat "$I/plain.txt"; } > "$I/extra.txt"
+if "$ICACTUS" align -t 4 "$I/extra.txt" "$I/extra.maf" > "$I/extra.log" 2>&1 && grep -q 'strainC is not in the tree' "$I/extra.log"; then
+	ok "a genome not in the tree: warned"
+else
+	bad "a genome not in the tree (see $I/extra.log)"
+fi
+# a FASTA that is not one: its error on the screen
+printf 'not a fasta\n' > "$I/bad.fa"
+three "$I/bad.fa" web/examples/strainB.fa web/examples/strainC.fa > "$I/bad.txt"
+if "$ICACTUS" align -t 4 "$I/bad.txt" "$I/bad.maf" > "$I/bad.log" 2>&1; then
+	bad "a file that is not FASTA was accepted"
+elif grep -q 'No fasta sequences found' "$I/bad.log"; then
+	ok "not FASTA: the reason is shown"
+else
+	bad "not FASTA: no reason shown (see $I/bad.log)"
+fi
+
 if [ -f web/icactus.js ] && command -v node > /dev/null; then
 	echo "web build:"
 	if node tests/web_run.mjs "$OUT/example.txt" "$OUT/web" -t 4 > "$OUT/web.log" 2>&1; then

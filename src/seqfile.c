@@ -84,6 +84,9 @@ SeqFile *seqfile_read(const char *path, double default_branch_len) {
             fprintf(stderr, "icactus: warning: no sequence path for leaf %s\n", t->nodes[v].name);
         }
     }
+    for (int i = 0; i < sf->n; i++) // (upstream ignores them without a word)
+        if (tree_find(t, sf->names[i]) < 0)
+            fprintf(stderr, "icactus: warning: %s is not in the tree, so it is not aligned\n", sf->names[i]);
     if (n_leaves < 2) st_errAbort("At least two valid leaf genomes required in input tree");
     if (n_missing == n_leaves) st_errAbort("No sequence path specified for any leaves in the tree");
     if (n_missing > 0) st_errAbort("icactus: leaves without sequences are not supported yet");

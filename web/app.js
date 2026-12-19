@@ -8,6 +8,7 @@
 	var view = new LcbView($('viewer'), $('tooltip'));
 	var aln = new AlnView($('aln'));
 	var result = null; // the last run's { xmfa text, tracks, lcbs }
+	var ran = null;    // the genomes and tree of the run going or last run
 	aln.onClose = function () { view.selected = -1; view.draw(); };
 	view.onSelect = function (i, g, pos) {
 		if (!result) return;
@@ -223,6 +224,11 @@
 		if (validate()) return;
 		var files = { 'seqfile.txt': new TextEncoder().encode(seqfile()) };
 		genomes.forEach(function (g) { files[g.name + '.fa'] = g.bytes.slice(); });
+		// what is aligned: the page may be edited while it runs
+		ran = {
+			genomes: genomes.map(function (g) { return { name: g.name, length: g.length, contigs: g.contigs }; }),
+			tree: $('tree').value.trim(),
+		};
 		var a = args();
 		$('log').textContent = '$ icactus ' + a.join(' ') + '\n';
 		$('log-box').open = true;
@@ -265,8 +271,8 @@
 		// XMFA genomes are its files, NAME.fa
 		var order = parsed.files.map(function (f) { return f.replace(/\.fa$/, ''); });
 		var byName = {};
-		genomes.forEach(function (g) { byName[g.name] = g; });
-		var tracks = genomes.map(function (g) { return { name: g.name, length: g.length }; });
+		ran.genomes.forEach(function (g) { byName[g.name] = g; });
+		var tracks = ran.genomes.map(function (g) { return { name: g.name, length: g.length }; });
 		var trackOf = order.map(function (n) { return tracks.findIndex(function (t) { return t.name === n; }); });
 		var lcbs = parsed.lcbs.map(function (l) {
 			return { rows: l.rows.map(function (r) { return { g: trackOf[r.g], start: r.start, end: r.end, plus: r.plus, s0: r.s0, s1: r.s1 }; })
@@ -292,12 +298,12 @@
 			d.appendChild(b); d.appendChild(sp); $('summary').appendChild(d);
 		});
 		var m = /guide tree from the sequences[^:]*: (\(.*;)/.exec($('log').textContent);
-		var tree = $('tree').value.trim() || (m ? m[1] : '');
-		$('tree-used').textContent = tree ? (m && !$('tree').value.trim() ? 'Guide tree: ' : 'Tree: ') + tree : '';
+		var tree = ran.tree || (m ? m[1] : '');
+		$('tree-used').textContent = tree ? (m && !ran.tree ? 'Guide tree: ' : 'Tree: ') + tree : '';
 		// downloads
 		var dl = $('downloads');
 		dl.innerHTML = '';
-		var seqfileText = (tree ? tree + '\n' : '') + genomes.map(function (g) { return g.name + ' ' + g.name + '.fa'; }).join('\n') + '\n';
+		var seqfileText = (tree ? tree + '\n' : '') + ran.genomes.map(function (g) { return g.name + ' ' + g.name + '.fa'; }).join('\n') + '\n';
 		var items = [
 			['alignment.maf', files['alignment.maf'], 'MAF: every alignment, paralogs too'],
 			['alignment.xmfa', files['alignment.xmfa'], 'Mauve XMFA: the LCBs'],
@@ -318,7 +324,7 @@
 			dl.appendChild(a);
 		});
 		$('results').hidden = false;
-		result = { xmfa: xmfa, lcbs: lcbs, genomes: genomes.map(function (g) { return { name: g.name, contigs: g.contigs }; }) };
+		result = { xmfa: xmfa, lcbs: lcbs, genomes: ran.genomes.map(function (g) { return { name: g.name, contigs: g.contigs }; }) };
 		$('aln').hidden = true;
 		view.set(tracks, lcbs);
 	}

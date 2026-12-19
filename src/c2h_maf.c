@@ -515,8 +515,10 @@ static void mblock_start(MBlock *m, GBlock *g) {
 /* Append g to m if every row of g continues a row of m on the same strand
  * (or is of a sequence m does not have), with at most max_gap bases, in no
  * other block, between them; at least two rows must continue. The bases
- * between become insertion columns of their row. */
-static bool mblock_merge(MBlock *m, GBlock *g, int64_t max_gap, stHash *cov) {
+ * between become insertion columns of their row. one_per_genome (XMFA: one
+ * row per genome): a row of a genome m has on another sequence does not
+ * start a row of its own, it ends the block. */
+static bool mblock_merge(MBlock *m, GBlock *g, int64_t max_gap, stHash *cov, bool one_per_genome) {
     if (m->n == 0) return false;
     int *match = st_malloc(g->n * sizeof(int));
     bool *used = st_calloc(m->n, sizeof(bool));
@@ -529,7 +531,10 @@ static bool mblock_merge(MBlock *m, GBlock *g, int64_t max_gap, stHash *cov) {
         bool same_seq = false;
         for (int k = 0; k < m->n; k++) {
             MRow *x = &m->rows[k];
-            if (x->seq != r->seq) continue;
+            if (x->seq != r->seq) {
+                if (one_per_genome && strcmp(x->seq->genome, r->seq->genome) == 0) same_seq = true;
+                continue;
+            }
             same_seq = true;
             if (x->plus != r->plus || used[k] || x->rend > rs || rs - x->rend > max_gap) continue;
             if (rs > x->rend) { // the bases between, forward coordinates
@@ -601,7 +606,7 @@ static void merge_blocks(GBlocks *gs, int64_t max_gap, void (*write)(MBlock *, v
     MBlock m;
     memset(&m, 0, sizeof(m));
     for (int64_t i = 0; i < gs->n; i++) {
-        if (max_gap >= 0 && mblock_merge(&m, &gs->b[i], max_gap, cov)) continue;
+        if (max_gap >= 0 && mblock_merge(&m, &gs->b[i], max_gap, cov, false)) continue;
         if (m.n > 0) write(&m, arg);
         mblock_start(&m, &gs->b[i]);
     }
@@ -757,8 +762,11 @@ static void xmfa_free(Xmfa *x) {
  * and sequence, in at least two genomes; links must be one to one. As in
  * Mauve's greedy breakpoint elimination, the lightest LCBs (aligned
  * columns) are then dropped while they weigh less than min_weight, their
- * bases becoming unaligned, which lets the LCBs around them join; each round
- * drops those under twice the least weight. */
+ * bases becoming unaligned, which lets the LCBs around them join. Mauve
+ * drops one at a time; a round here drops every LCB under twice the least
+ * weight that is also the lightest among its neighbours (in any genome's
+ * order), so the neighbours of a dropped LCB stay for the next round, where
+ * they may have joined (as one at a time), and the rounds stay few. */
 typedef struct {
     int64_t n_g;     // genomes
     int64_t n;       // anchors
@@ -853,6 +861,29 @@ static int64_t chain_weight(Anchors *A, int64_t *c) {
     return w;
 }
 
+/* local_min[i] = false where chain i has a lighter neighbour: a chain next
+ * to it in some genome's order of the alive anchors */
+static void lcb_neighbours_min(Anchors *A, const int64_t *cid, const int64_t *w, bool *local_min) {
+    int64_t n = A->n, G = A->n_g;
+    int64_t *order = st_malloc((n + 1) * sizeof(int64_t)), *gp = st_malloc((n + 1) * sizeof(int64_t));
+    for (int64_t g = 0; g < G; g++) {
+        int64_t m = 0;
+        for (int64_t a = 0; a < n; a++) {
+            gp[a] = A->pos[a * G + g];
+            if (A->alive[a] && gp[a] >= 0) order[m++] = a;
+        }
+        g_sort_pos = gp;
+        qsort(order, m, sizeof(int64_t), cmp_by_pos);
+        for (int64_t k = 1; k < m; k++) {
+            int64_t i = cid[order[k - 1]], j = cid[order[k]];
+            if (i == j) continue;
+            if (w[j] < w[i] || (w[j] == w[i] && j < i)) local_min[i] = false;
+            else local_min[j] = false;
+        }
+    }
+    free(order), free(gp);
+}
+
 static stList *compute_lcbs(Anchors *A, int64_t min_weight) {
     int64_t *next = st_malloc((A->n + 1) * sizeof(int64_t)), *prev = st_malloc((A->n + 1) * sizeof(int64_t));
     for (;;) {
@@ -867,15 +898,25 @@ static stList *compute_lcbs(Anchors *A, int64_t min_weight) {
             free(next), free(prev);
             return chains;
         }
-        // drop the LCBs of up to twice the least weight at once: the rounds
-        // then grow geometrically (one at a time is quadratic)
+        // drop the LCBs under twice the least weight that are the lightest
+        // of their neighbours (ties broken by index: the least is one)
         int64_t cut = worst_w * 2 > worst_w + 1 ? worst_w * 2 : worst_w + 1;
         if (cut > min_weight) cut = min_weight;
-        for (int64_t i = 0; i < stList_length(chains); i++) {
+        int64_t nc = stList_length(chains);
+        int64_t *w = st_malloc((nc + 1) * sizeof(int64_t)), *cid = st_malloc((A->n + 1) * sizeof(int64_t));
+        bool *local_min = st_malloc((nc + 1) * sizeof(bool));
+        for (int64_t i = 0; i < nc; i++) {
             int64_t *c = stList_get(chains, i);
-            if (chain_weight(A, c) < cut || chain_weight(A, c) == worst_w)
-                for (int64_t k = 0; c[k] >= 0; k++) A->alive[c[k]] = false;
+            w[i] = chain_weight(A, c), local_min[i] = true;
+            for (int64_t k = 0; c[k] >= 0; k++) cid[c[k]] = i;
         }
+        lcb_neighbours_min(A, cid, w, local_min);
+        for (int64_t i = 0; i < nc; i++) {
+            if (w[i] >= cut || !local_min[i]) continue;
+            int64_t *c = stList_get(chains, i);
+            for (int64_t k = 0; c[k] >= 0; k++) A->alive[c[k]] = false;
+        }
+        free(w), free(cid), free(local_min);
         stList_destruct(chains);
     }
 }
@@ -902,7 +943,7 @@ void c2h_maf_write(C2hLevel *levels, int64_t n_levels, const C2hOutput *opt) {
     stList_sort(seqs, (int (*)(const void *, const void *))cmp_seq_name);
     for (int64_t i = 0; i < stList_length(seqs); i++) {
         Seq *s = stList_get(seqs, i);
-        qsort(s->ups, s->n_ups, sizeof(UpMap), cmp_up);
+        if (s->n_ups > 1) qsort(s->ups, s->n_ups, sizeof(UpMap), cmp_up);
     }
 
     // map every sequence that is written (leaves; ancestors too if asked) up
@@ -1048,7 +1089,7 @@ void c2h_maf_write(C2hLevel *levels, int64_t n_levels, const C2hOutput *opt) {
             MBlock m;
             memset(&m, 0, sizeof(m));
             for (int64_t i = 0; i < kept.n; i++) {
-                if (m.n == 0 || !mblock_merge(&m, &kept.b[i], INT64_MAX / 4, cov)) {
+                if (m.n == 0 || !mblock_merge(&m, &kept.b[i], INT64_MAX / 4, cov, true)) {
                     if (m.n > 0) xmfa_write_cb(&m, &x);
                     mblock_start(&m, &kept.b[i]);
                 }

@@ -54,7 +54,8 @@ Tree *tree_copy(const Tree *t) {
         c->nodes[i] = t->nodes[i];
         c->nodes[i].name = stString_copy(t->nodes[i].name);
         c->nodes[i].children = st_malloc((t->nodes[i].n_children + 1) * sizeof(int));
-        memcpy(c->nodes[i].children, t->nodes[i].children, t->nodes[i].n_children * sizeof(int));
+        if (t->nodes[i].n_children > 0) // (leaves have no children array)
+            memcpy(c->nodes[i].children, t->nodes[i].children, t->nodes[i].n_children * sizeof(int));
     }
     return c;
 }

@@ -46,6 +46,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include <zlib.h>
 
 #include "sonLib.h"
 #include "c2h_maf.h"
@@ -223,6 +224,7 @@ typedef struct {
     stList *argv; // char *; argv[0] is the subcommand (dispatch by name)
     char *cwd, *in, *out;
     char *err; // its stderr, if not the log
+    char *spawn_err; // (a process's own stderr while it runs, then added to err)
     bool append;
 } Cmd;
 
@@ -238,7 +240,7 @@ static Cmd *cmd_new(const char *cwd, const char *out, bool append) {
 static void cmd_free(void *p) {
     Cmd *c = p;
     stList_destruct(c->argv);
-    free(c->cwd), free(c->in), free(c->out), free(c->err), free(c);
+    free(c->cwd), free(c->in), free(c->out), free(c->err), free(c->spawn_err), free(c);
 }
 
 static void cmd_arg(Cmd *c, const char *a) { stList_append(c->argv, stString_copy(a)); }
@@ -272,6 +274,52 @@ static void log_cmd(Ctx *ctx, Cmd *c) {
 /* where a command's stderr goes */
 static const char *cmd_err(Ctx *ctx, Cmd *c) { return c->err ? c->err : ctx->log_path; }
 
+/* A step's messages are kept apart while it runs (steps run at once write
+ * to the same log), then added to its log in one piece; when it fails, the
+ * last of them are shown too, so the reason is on screen. */
+static void add_to_log(const char *path, const char *buf, size_t len) {
+    if (len == 0) return;
+    FILE *f = fopen(path, "ae");
+    if (f == NULL) return;
+    fwrite(buf, 1, len, f);
+    fclose(f);
+}
+
+static void show_last_lines(const char *buf, size_t len, int max) {
+    size_t start = len;
+    int lines = 0;
+    while (start > 0 && lines < max) { // back over max non-empty lines
+        size_t end = start;
+        while (end > 0 && (buf[end - 1] == '\n' || buf[end - 1] == '\r')) end--;
+        if (end == 0) break;
+        size_t b = end;
+        while (b > 0 && buf[b - 1] != '\n') b--;
+        start = b, lines++;
+    }
+    FILE *e = cc_real_stderr();
+    for (size_t i = start; i < len;) {
+        size_t j = i;
+        while (j < len && buf[j] != '\n') j++;
+        if (j > i) fprintf(e, "  | %.*s\n", (int)(j - i), buf + i);
+        i = j + 1;
+    }
+}
+
+static char *read_all(const char *path, size_t *len) {
+    *len = 0;
+    FILE *f = fopen(path, "rbe");
+    if (f == NULL) return NULL;
+    char *buf = NULL;
+    size_t cap = 0, n;
+    char tmp[65536];
+    while ((n = fread(tmp, 1, sizeof(tmp), f)) > 0) {
+        if (*len + n > cap) buf = st_realloc(buf, cap = (*len + n) * 2);
+        memcpy(buf + *len, tmp, n), *len += n;
+    }
+    fclose(f);
+    return buf;
+}
+
 /* start a command: a process of this binary (which dispatches on argv[0]),
  * in c->cwd, with stdin c->in, stdout c->out and stderr the log */
 extern char **environ;
@@ -291,7 +339,7 @@ static pid_t cmd_start(Ctx *ctx, Cmd *c) {
     if (c->in) posix_spawn_file_actions_addopen(&fa, 0, c->in, O_RDONLY, 0);
     if (c->out)
         posix_spawn_file_actions_addopen(&fa, 1, c->out, O_WRONLY | O_CREAT | (c->append ? O_APPEND : O_TRUNC), 0644);
-    posix_spawn_file_actions_addopen(&fa, 2, cmd_err(ctx, c), O_WRONLY | O_CREAT | O_APPEND, 0644);
+    posix_spawn_file_actions_addopen(&fa, 2, c->spawn_err ? c->spawn_err : cmd_err(ctx, c), O_WRONLY | O_CREAT | O_APPEND, 0644);
     int64_t n = stList_length(c->argv);
     char **argv = st_malloc((n + 1) * sizeof(char *));
     for (int64_t i = 0; i < n; i++) argv[i] = stList_get(c->argv, i);
@@ -305,7 +353,13 @@ static pid_t cmd_start(Ctx *ctx, Cmd *c) {
 }
 
 static void cmd_check(Ctx *ctx, Cmd *c, int status) {
-    if (WIFEXITED(status) && WEXITSTATUS(status) == 0) return;
+    size_t len = 0;
+    char *buf = c->spawn_err ? read_all(c->spawn_err, &len) : NULL;
+    if (c->spawn_err) add_to_log(cmd_err(ctx, c), buf, len), unlink(c->spawn_err);
+    bool ok = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    if (!ok && buf) show_last_lines(buf, len, 5);
+    free(buf);
+    if (ok) return;
     char *line = stString_join2(" ", c->argv);
     st_errAbort("icactus: command failed (%s %d): %s\n  (its messages are in %s)",
                 WIFEXITED(status) ? "exit status" : "signal", WIFEXITED(status) ? WEXITSTATUS(status) : WTERMSIG(status),
@@ -359,11 +413,17 @@ static const struct {
 static __thread struct {
     Cmd *cmd;
     const char *log_path;
+    FILE *msgs;     // its messages (a memory stream), until it ends
+    char **buf;
+    size_t *len;
 } running_here;
 
 static void running_here_exit(void) {
     if (running_here.cmd == NULL) return;
     fflush(NULL);
+    fflush(running_here.msgs); // (fflush(NULL) does not update a memory stream's buffer)
+    add_to_log(running_here.log_path, *running_here.buf, *running_here.len);
+    show_last_lines(*running_here.buf, *running_here.len, 5);
     char *line = stString_join2(" ", running_here.cmd->argv);
     fprintf(cc_real_stderr(), "icactus: command failed: %s\n  (its messages are in %s)\n", line,
             running_here.log_path);
@@ -407,9 +467,10 @@ static bool cmd_run_here(Ctx *ctx, Cmd *c) {
     last_wait = (t1.tv_sec - t0.tv_sec) + (t1.tv_nsec - t0.tv_nsec) / 1e9;
 
     log_cmd(ctx, c);
-    FILE *out = NULL, *log = fopen(cmd_err(ctx, c), "ae");
-    if (log == NULL) st_errAbort("icactus: cannot write %s: %s", cmd_err(ctx, c), strerror(errno));
-    setvbuf(log, NULL, _IOLBF, 0); // whole lines, between threads
+    char *msg_buf = NULL;
+    size_t msg_len = 0;
+    FILE *out = NULL, *log = open_memstream(&msg_buf, &msg_len);
+    if (log == NULL) st_errAbort("icactus: out of memory");
     if (c->out) {
         out = fopen(c->out, c->append ? "ae" : "we");
         if (out == NULL) st_errAbort("icactus: cannot write %s: %s", c->out, strerror(errno));
@@ -417,6 +478,7 @@ static bool cmd_run_here(Ctx *ctx, Cmd *c) {
     FILE *old_out, *old_err;
     cc_set_stdio(out, log, &old_out, &old_err);
     running_here.cmd = c, running_here.log_path = cmd_err(ctx, c);
+    running_here.msgs = log, running_here.buf = &msg_buf, running_here.len = &msg_len;
 
     char **argv = st_malloc((n + 1) * sizeof(char *)); // copies: getopt permutes them
     for (int64_t i = skip; i < n; i++) argv[i - skip] = stString_copy(stList_get(c->argv, i));
@@ -431,6 +493,9 @@ static bool cmd_run_here(Ctx *ctx, Cmd *c) {
     cc_set_stdio(old_out, old_err, NULL, NULL);
     if (out && fclose(out) != 0) write_failed = true;
     fclose(log);
+    add_to_log(cmd_err(ctx, c), msg_buf, msg_len);
+    if (r != 0 || write_failed) show_last_lines(msg_buf, msg_len, 5);
+    free(msg_buf);
     if (consolidated) pthread_mutex_unlock(&consolidated_lock);
     st_setLogLevel(critical); // as a new process would start
     clock_gettime(CLOCK_MONOTONIC, &t2);
@@ -450,6 +515,9 @@ static void cmd_run(Ctx *ctx, Cmd *c) {
     last_wait = 0;
     bool here = cmd_run_here(ctx, c);
     if (!here) {
+        static int64_t n_spawned = 0;
+        free(c->spawn_err);
+        c->spawn_err = stString_print("%s.%" PRIi64, cmd_err(ctx, c), __sync_fetch_and_add(&n_spawned, 1));
         pid_t pid = cmd_start(ctx, c);
         int status;
         while (waitpid(pid, &status, 0) < 0)
@@ -1166,14 +1234,55 @@ static bool cut_header(char *line, void *arg) {
     return true;
 }
 
+/* whether a FASTA needs a plain copy before Cactus's tools read it: gzipped
+ * (they read raw bytes), or with Windows line ends (\r, which they reject;
+ * such a file has one on its first line) */
+static bool needs_plain_copy(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (f == NULL) return false;
+    unsigned char buf[65536];
+    size_t n = fread(buf, 1, sizeof(buf), f);
+    fclose(f);
+    if (n >= 2 && buf[0] == 0x1f && buf[1] == 0x8b) return true;
+    return memchr(buf, '\r', n) != NULL;
+}
+
+/* path, decompressed if gzipped, without \r, to out */
+static void plain_copy(const char *path, const char *out, const char *genome) {
+    gzFile in = gzopen(path, "rb");
+    FILE *f = in ? fopen(out, "wb") : NULL;
+    if (in == NULL || f == NULL) st_errAbort("icactus: cannot read %s (for %s)", path, genome);
+    char buf[1 << 16], clean[1 << 16];
+    int n;
+    while ((n = gzread(in, buf, sizeof(buf))) > 0) {
+        int k = 0;
+        for (int i = 0; i < n; i++)
+            if (buf[i] != '\r') clean[k++] = buf[i];
+        if (fwrite(clean, 1, k, f) != (size_t)k) st_errAbort("icactus: cannot write %s", out);
+    }
+    int err;
+    const char *msg = gzerror(in, &err);
+    if (n < 0 || (err != Z_OK && err != Z_STREAM_END))
+        st_errAbort("icactus: %s (for %s) is damaged: %s", path, genome, msg);
+    gzclose(in);
+    if (fclose(f) != 0) st_errAbort("icactus: cannot write %s", out);
+}
+
 static char *preprocess(Ctx *ctx, const char *genome, const char *path, bool preprocessed, bool mask) {
     char *dir = stString_print("%s/genomes", ctx->work);
     mkdirs(dir);
     char *out = stString_print("%s/%s.fa", dir, genome);
     char *abs = realpath(path, NULL);
     if (abs == NULL) st_errAbort("icactus: cannot find %s (for %s)", path, genome);
+    if (needs_plain_copy(abs)) { // gzipped or \r\n: a plain copy, read from here on
+        char *plain = stString_print("%s.input", out);
+        plain_copy(abs, plain, genome);
+        free(abs);
+        abs = plain;
+    }
     if (preprocessed) {
-        link_file(abs, out);
+        if (strcmp(abs + strlen(abs) - 6, ".input") == 0) rename(abs, out);
+        else link_file(abs, out);
     } else {
         char *tmp = stString_print("%s.sanitized", out);
         Cmd *c = cmd_new(NULL, tmp, false);
@@ -1192,6 +1301,7 @@ static char *preprocess(Ctx *ctx, const char *genome, const char *path, bool pre
         }
         unlink(tmp);
         free(tmp);
+        if (strcmp(abs + strlen(abs) - 6, ".input") == 0) unlink(abs); // (a plain copy)
     }
     free(abs), free(dir);
     return out;

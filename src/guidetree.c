@@ -234,8 +234,16 @@ static char *nj_tree(double *D, char **names, int n) {
         unlink_nodes(t, u, v), unlink_nodes(t, v, u);
         tree_link(t, root, u, lu);
         tree_link(t, root, v, l - lu);
-    } else {
+    } else if (t[v].deg > 0) {
+        // the midpoint is a node, not on an edge (all distances 0: identical
+        // genomes): root on one of its edges, or the rest would be cut off
+        int w = t[v].nb[0];
+        double l = edge_len(t, v, w);
+        unlink_nodes(t, v, w), unlink_nodes(t, w, v);
         tree_link(t, root, v, 0);
+        tree_link(t, root, w, l);
+    } else {
+        tree_link(t, root, v, 0); // one genome
     }
     stList *out = stList_construct3(0, free);
     newick(t, root, -1, names, n, out);

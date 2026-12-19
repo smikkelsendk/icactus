@@ -454,11 +454,11 @@ static int32_t extend(Dp *d, const uint8_t *a, int64_t alen, const uint8_t *b, i
 
 /* extension without limit on length: in pieces of at most max_rows rows,
  * each going on from where the last one ended if it reached its last rows */
-static int32_t extend_all(Dp *d, const uint8_t *a, int64_t alen, const uint8_t *b, int64_t blen, int32_t ydrop,
+static int64_t extend_all(Dp *d, const uint8_t *a, int64_t alen, const uint8_t *b, int64_t blen, int32_t ydrop,
                           const Place *pl, int64_t *bi, int64_t *bj, Ops *ops) {
     const int64_t max_rows = 20000, margin = 2000;
     int64_t ai = 0, aj = 0;
-    int32_t total = 0;
+    int64_t total = 0; // (a piece's score fits 32 bits, the total may not)
     for (;;) {
         int64_t pi, pj;
         Place here = { pl->occ, pl->t0 + ai * pl->tdir, pl->q0 + aj * pl->qdir, pl->tdir, pl->qdir };
@@ -475,7 +475,7 @@ static int32_t extend_all(Dp *d, const uint8_t *a, int64_t alen, const uint8_t *
 
 typedef struct {
     int64_t t, q, len; // ungapped, on the strand's query
-    int32_t score;
+    int64_t score;     // (scores of long near-identical regions pass 2^31)
 } Hsp;
 
 typedef struct {
@@ -489,7 +489,7 @@ typedef struct {
 /* an alignment kept, until its strand is done (on the strand's query) */
 typedef struct {
     int64_t ts, te, qs, qe;
-    int32_t score;
+    int64_t score;
     char *line;
 } Aln;
 
@@ -511,7 +511,7 @@ static void boxes_add(Boxes *b, const Aln *alns, int64_t id) {
     }
 }
 
-static bool boxes_contain(const Boxes *b, const Aln *alns, int64_t t, int64_t q, int64_t len, int32_t score) {
+static bool boxes_contain(const Boxes *b, const Aln *alns, int64_t t, int64_t q, int64_t len, int64_t score) {
     int64_t k = t >> BOX_SHIFT;
     for (int64_t i = 0; i < b->n[k]; i++) {
         const Aln *a = &alns[b->ids[k][i]];
@@ -536,7 +536,7 @@ typedef struct {
 
 static void write_paf(FILE *out, const SeqSet *T, int64_t trec, const char *qname, int64_t qlen, bool minus, int64_t t0,
                       int64_t q0, const Ops *left, const Ops *right, const uint8_t *tseq, const uint8_t *qs,
-                      int32_t score, char **cig, size_t *cigcap) {
+                      int64_t score, char **cig, size_t *cigcap) {
     // the alignment from its start: left ops reversed, then right ops
     int64_t lt = 0, lq = 0;
     for (int64_t k = 0; k < left->n; k++) {
@@ -579,7 +579,7 @@ static void write_paf(FILE *out, const SeqSet *T, int64_t trec, const char *qnam
     const Rec *tr = &T->recs[trec];
     int64_t pq0 = minus ? qlen - q : qs0, pq1 = minus ? qlen - qs0 : q;
     fprintf(out, "%s\t%" PRIi64 "\t%" PRIi64 "\t%" PRIi64 "\t%c\t%s\t%" PRIi64 "\t%" PRIi64 "\t%" PRIi64 "\t%" PRIi64
-                 "\t%" PRIi64 "\t255\tAS:i:%d\tcg:Z:%s\n",
+                 "\t%" PRIi64 "\t255\tAS:i:%" PRIi64 "\tcg:Z:%s\n",
             qname, qlen, pq0, pq1, minus ? '-' : '+', tr->name, tr->len, ts - tr->off, t - tr->off, matches, cols, score,
             *cig);
 }
@@ -610,7 +610,7 @@ static void search(FILE *out, const SeqSet *T, const uint8_t *trev, const SeedIn
                 if (dg->stamp[dgi] == dg->gen && t < (int64_t)dg->end[dgi]) continue;
                 // ungapped x-drop extension, within the target record
                 const Rec *tr = &T->recs[rec_of(T, t)];
-                int32_t s = 0, bestr = 0;
+                int64_t s = 0, bestr = 0;
                 int64_t k2, endr = 0;
                 for (k2 = 0; t + k2 < tr->off + tr->len && q + k2 < m; k2++) {
                     s += sub_score(T->s[t + k2], qs[q + k2]);
@@ -618,7 +618,7 @@ static void search(FILE *out, const SeqSet *T, const uint8_t *trev, const SeedIn
                     else if (s < bestr - p->xdrop) break;
                 }
                 s = 0;
-                int32_t bestl = 0;
+                int64_t bestl = 0;
                 int64_t endl = 0;
                 for (k2 = 1; t - k2 >= tr->off && q - k2 >= 0; k2++) {
                     s += sub_score(T->s[t - k2], qs[q - k2]);
@@ -627,7 +627,7 @@ static void search(FILE *out, const SeqSet *T, const uint8_t *trev, const SeedIn
                 }
                 dg->stamp[dgi] = dg->gen;
                 dg->end[dgi] = (uint32_t)(t + endr > t + 1 ? t + endr : t + 1);
-                int32_t score = bestl + bestr;
+                int64_t score = bestl + bestr;
                 if (score < p->hspthresh) continue;
                 if (nh == hcap) hsps = xrealloc(hsps, (hcap = hcap * 2 + 1024) * sizeof(Hsp));
                 hsps[nh++] = (Hsp){ t - endl, q - endl, endl + endr, score };
@@ -636,7 +636,7 @@ static void search(FILE *out, const SeqSet *T, const uint8_t *trev, const SeedIn
     }
     (void)T_n;
     // 3: gapped extension of the HSPs, best first
-    qsort(hsps, nh, sizeof(Hsp), hsp_cmp);
+    if (nh > 1) qsort(hsps, nh, sizeof(Hsp), hsp_cmp);
     stat_hsps += nh;
     double t_mid = now();
     stat_t_hsp += t_mid - t_start;
@@ -674,8 +674,8 @@ static void search(FILE *out, const SeqSet *T, const uint8_t *trev, const SeedIn
         stat_ext++;
         int64_t ri, rj, li, lj;
         Place pr = { occ, t0, q0, 1, 1 }, pleft = { occ, t0 - 1, q0 - 1, -1, -1 };
-        int32_t sr = extend_all(dp, T->s + t0, tr->off + tr->len - t0, qs + q0, m - q0, p->ydrop, &pr, &ri, &rj, &right);
-        int32_t sl = 0;
+        int64_t sr = extend_all(dp, T->s + t0, tr->off + tr->len - t0, qs + q0, m - q0, p->ydrop, &pr, &ri, &rj, &right);
+        int64_t sl = 0;
         li = lj = 0;
         if (t0 > tr->off && q0 > 0)
             sl = extend_all(dp, trev + (T->n - t0), t0 - tr->off, qrev + (m - q0), q0, p->ydrop, &pleft, &li, &lj, &left);

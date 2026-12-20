@@ -73,6 +73,7 @@ cp $S/lastz/LICENSE $V/licenses/lastz.txt 2>/dev/null || { mkdir -p $V/licenses;
 
 mkdir -p $V/minimap2
 cp $M/*.c $M/*.h $V/minimap2/
+mkdir -p $V/minimap2/sse2neon && cp $M/sse2neon/emmintrin.h $V/minimap2/sse2neon/ # (arm64)
 
 # licences
 mkdir -p $V/licenses

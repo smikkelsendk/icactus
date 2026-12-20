@@ -1,0 +1,119 @@
+name: release
+
+# Push a tag v<major>.<minor>.<patch> (e.g. v1.0.0): build the binaries, run
+# the tests with each of them, and publish a GitHub release with the
+# archives, SHA-256 sums and .github/release-notes.md.
+# Run it by hand (Actions > release > Run workflow) for a dry run: it builds
+# and tests everything but publishes nothing.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  unix:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: linux-x86_64
+            ldflags: -static
+          - os: ubuntu-24.04-arm
+            target: linux-arm64
+            ldflags: -static
+          - os: macos-15
+            target: macos-arm64
+            ldflags: ''
+          - os: macos-15-intel
+            target: macos-x86_64
+            ldflags: ''
+    runs-on: ${{ matrix.os }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
+    steps:
+      - uses: actions/checkout@v5
+      - name: libomp (macOS)
+        if: runner.os == 'macOS'
+        run: brew install libomp
+      - name: build
+        run: |
+          cc --version
+          make -j4 CC=cc LDFLAGS="${{ matrix.ldflags }}"
+          build/icactus --version
+      - name: self-contained
+        # nothing from Homebrew (libomp linked in), or no libraries at all
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            otool -L build/icactus
+            ! otool -L build/icactus | grep -q -e /opt/homebrew -e /usr/local
+          else
+            file build/icactus | tee /dev/stderr | grep -q 'statically linked'
+          fi
+      - name: tests
+        run: make test CC=cc LDFLAGS="${{ matrix.ldflags }}"
+      - name: package
+        run: |
+          d=icactus-${GITHUB_REF_NAME}-${{ matrix.target }}
+          mkdir "$d" && cp build/icactus LICENSE README.md "$d"/ && cp -r vendor/licenses "$d"/licenses
+          tar czf "$d.tar.gz" "$d"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: ${{ matrix.target }}
+          path: icactus-*.tar.gz
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: make diffutils gzip python zip mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-zlib
+      - name: build
+        run: |
+          gcc --version
+          make -j4 CC=gcc
+          build/icactus.exe --version
+      - name: self-contained
+        # only Windows's own DLLs
+        run: |
+          objdump -p build/icactus.exe | grep 'DLL Name'
+          ! objdump -p build/icactus.exe | grep 'DLL Name' | grep -iv -e kernel32 -e msvcrt -e 'api-ms-win' -e ucrtbase -e advapi32 -e ws2_32 -e user32 -e psapi
+      - name: tests
+        run: make test CC=gcc
+      - name: package
+        run: |
+          d=icactus-${GITHUB_REF_NAME}-windows-x86_64
+          mkdir "$d" && cp build/icactus.exe LICENSE README.md "$d"/ && cp -r vendor/licenses "$d"/licenses
+          zip -r "$d.zip" "$d"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: windows-x86_64
+          path: icactus-*.zip
+
+  release:
+    needs: [unix, windows]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with:
+          path: dist
+          merge-multiple: true
+      - name: checksums
+        run: cd dist && sha256sum icactus-* > SHA256SUMS && cat SHA256SUMS
+      - name: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --title "icactus $GITHUB_REF_NAME" \
+            --notes-file .github/release-notes.md

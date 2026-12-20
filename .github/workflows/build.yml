@@ -1,0 +1,63 @@
+name: build
+
+# Build icactus and run its tests (make test) on each platform; the
+# binaries are kept as artifacts.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  unix:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: libomp (macOS)
+        if: runner.os == 'macOS'
+        run: brew install libomp
+      - name: build
+        run: |
+          cc --version
+          make -j4 CC=cc
+          build/icactus --version
+      - name: tests
+        run: make test CC=cc
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: icactus-${{ matrix.os }}
+          path: |
+            build/icactus
+            tests/out/*.log
+          if-no-files-found: ignore
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: make diffutils gzip python mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-zlib
+      - name: build
+        run: |
+          gcc --version
+          make -j4 CC=gcc
+          build/icactus.exe --version
+      - name: tests
+        run: make test CC=gcc
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: icactus-windows
+          path: |
+            build/icactus.exe
+            tests/out/*.log
+          if-no-files-found: ignore

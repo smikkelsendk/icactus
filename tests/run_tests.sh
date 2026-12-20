@@ -7,6 +7,8 @@
 #  - the XMFA's LCBs are consistent with the genomes (tools/xmfa_check.py),
 #  - the output is the same, byte for byte, as when these tests were made
 #    (tests/expected/*.md5): icactus is deterministic for a given thread count,
+#    on every platform; builds without lastz (Windows) map distant genomes
+#    with pairalign instead, so theirs are tests/expected-nolastz/*.md5,
 #  - the web build gives the native build's MAF.
 set -eu
 cd "$(dirname "$0")/.."
@@ -15,7 +17,17 @@ OUT=tests/out
 rm -rf "$OUT"
 mkdir -p "$OUT"
 fail=0
+if "$ICACTUS" --help 2>&1 | grep -q '^  lastz '; then
+	EXPECTED=tests/expected
+else
+	EXPECTED=tests/expected-nolastz
+	echo "(a build without lastz: pairalign maps distant genomes; expected output in $EXPECTED)"
+fi
 ok() { echo "  ok: $*"; }
+# (portable: macOS has BSD tools, Windows MSYS2's)
+md5() { if command -v md5sum > /dev/null; then md5sum | cut -d' ' -f1; else md5 -q; fi; }
+now() { python3 -c 'import time; print(time.time())'; }
+crlf() { awk '{ printf "%s\r\n", $0 }' "$1"; }
 bad() { echo "  FAILED: $*"; fail=1; }
 
 # a genome directory for maf_check.py: GENOME.fa for each "name path" line
@@ -29,12 +41,12 @@ genome_dir() {
 run() { # NAME SEQFILE: align, check, compare with the expected output
 	name=$1 seqfile=$2
 	echo "$name:"
-	t0=$(date +%s.%N)
+	t0=$(now)
 	if ! "$ICACTUS" align -t 4 --xmfa "$OUT/$name.xmfa" "$seqfile" "$OUT/$name.maf" > "$OUT/$name.log" 2>&1; then
 		bad "icactus align failed (see $OUT/$name.log)"
 		return
 	fi
-	ok "aligned in $(echo "$(date +%s.%N) - $t0" | bc | xargs printf '%.1f') s"
+	ok "aligned in $(python3 -c "print('%.1f' % ($(now) - $t0))") s"
 	genome_dir "$seqfile" "$OUT/$name.genomes"
 	if python3 -I tools/maf_check.py "$OUT/$name.maf" "$OUT/$name.genomes" > "$OUT/$name.mafcheck" 2>&1; then
 		ok "MAF matches the genomes"
@@ -47,9 +59,9 @@ run() { # NAME SEQFILE: align, check, compare with the expected output
 		bad "xmfa_check: $(tail -3 "$OUT/$name.xmfacheck")"
 	fi
 	for f in maf xmfa; do
-		got=$(md5sum < "$OUT/$name.$f" | cut -d' ' -f1)
-		want=$(cat "tests/expected/$name.$f.md5" 2>/dev/null || echo none)
-		if [ "$got" = "$want" ]; then ok "$f as expected"; else bad "$f differs from tests/expected/$name.$f.md5"; fi
+		got=$(md5 < "$OUT/$name.$f")
+		want=$(cat "$EXPECTED/$name.$f.md5" 2>/dev/null || echo none)
+		if [ "$got" = "$want" ]; then ok "$f as expected"; else bad "$f differs from $EXPECTED/$name.$f.md5"; fi
 	done
 }
 
@@ -70,7 +82,7 @@ same_maf() { grep -v '^#' "$1" | cmp -s - "$2.nohead" ; }
 grep -v '^#' "$I/plain.maf" > "$I/plain.maf.nohead"
 for g in A B C; do
 	gzip -c web/examples/strain$g.fa > "$I/$g.fa.gz"
-	sed 's/$/\r/' web/examples/strain$g.fa > "$I/$g.crlf.fa"
+	crlf web/examples/strain$g.fa > "$I/$g.crlf.fa"
 done
 three "$I/A.fa.gz" "$I/B.fa.gz" "$I/C.fa.gz" > "$I/gz.txt"
 three "$I/A.crlf.fa" "$I/B.crlf.fa" "$I/C.crlf.fa" > "$I/crlf.txt"

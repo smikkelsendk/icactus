@@ -1,23 +1,72 @@
 # icactus: Progressive Cactus as one program
 #
 # Builds upstream C sources copied into vendor/ (tools/vendor.sh) together
-# with icactus's own code in src/. Needs a C99 compiler with OpenMP, pthreads
-# and zlib.
+# with icactus's own code in src/. Needs a C99 compiler, pthreads and zlib;
+# OpenMP if there is one (else cactus_consolidated's loops run serially).
+#
+# Linux and macOS (x86-64, arm64), and Windows (x86-64, MinGW-w64: MSYS2's
+# UCRT64, or a cross compiler, make CC=x86_64-w64-mingw32-gcc). The target
+# is the compiler's (cc -dumpmachine).
 
 .DEFAULT_GOAL := all
 
 CC      ?= gcc
 CFLAGS  ?= -O2 -g
 BUILD   = build
-ARCH   := $(shell uname -m)
+MACHINE := $(shell $(CC) -dumpmachine)
+ARCH    := $(if $(filter x86_64% amd64%,$(MACHINE)),x86_64,$(if $(filter aarch64% arm64%,$(MACHINE)),arm64,$(MACHINE)))
+TARGET  := $(if $(findstring mingw,$(MACHINE)),windows,$(if $(findstring darwin,$(MACHINE)),macos,linux))
+EXE     := $(if $(filter windows,$(TARGET)),.exe,)
 
 V = vendor
 CACTUS_LIBS = api setup caf bar reference hal pipeline
 INC = -Isrc -I$(V)/sonLib/inc -I$(V)/pinchesAndCacti/inc -I$(V)/matchingAndOrdering/inc \
       -I$(V)/cPecan/inc -I$(V)/abPOA/include -I$(V)/abPOA/src -I$(V)/paffy/inc -I$(V)/quicktree/include \
       $(CACTUS_LIBS:%=-I$(V)/cactus/%/inc)
-BASEFLAGS = -std=gnu99 -fopenmp -Wno-unused-result -D_GNU_SOURCE -include src/compat/threadio.h $(CFLAGS)
-LDLIBS  = -fopenmp -lz -lm -lpthread -ldl
+# OpenMP: -fopenmp (gcc); Apple's clang has none of its own: Homebrew's
+# libomp, linked statically when it can be; without it, src/compat/noomp
+OPENMP_CFLAGS = -fopenmp
+OPENMP_LIBS   = -fopenmp
+ifeq ($(TARGET),macos)
+LIBOMP ?= $(shell brew --prefix libomp 2>/dev/null)
+ifneq ($(wildcard $(LIBOMP)/include/omp.h),)
+OPENMP_CFLAGS = -Xpreprocessor -fopenmp -I$(LIBOMP)/include
+OPENMP_LIBS   = $(if $(wildcard $(LIBOMP)/lib/libomp.a),$(LIBOMP)/lib/libomp.a,-L$(LIBOMP)/lib -lomp)
+else
+OPENMP_CFLAGS = -Isrc/compat/noomp
+OPENMP_LIBS   =
+endif
+endif
+ifeq ($(NO_OPENMP),1)
+OPENMP_CFLAGS = -Isrc/compat/noomp
+OPENMP_LIBS   =
+endif
+
+# -ffp-contract=off: no fused multiply-adds (arm64 compilers make them by
+# default; x86-64 has none at its baseline), so that floating point rounds
+# the same everywhere, and so the output is the same
+FPFLAGS = -ffp-contract=off
+BASEFLAGS = -std=gnu99 $(FPFLAGS) $(OPENMP_CFLAGS) -Wno-unused-result -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 \
+            -include src/compat/threadio.h $(PLATFORM_CFLAGS) $(CFLAGS)
+LDLIBS  = $(OPENMP_LIBS) -lz -lm -lpthread $(PLATFORM_LIBS)
+
+# Windows: no processes (as in WebAssembly: every step runs in a thread of
+# this program, and pairalign takes lastz's place), POSIX calls from
+# src/compat/posix_win.c, binary files, a 64 MB main stack; static, so the
+# .exe runs alone
+ifeq ($(TARGET),windows)
+PLATFORM_CFLAGS = -DICACTUS_NO_PROCESSES -D__USE_MINGW_ANSI_STDIO=1 -Isrc/compat/win
+PLATFORM_LIBS   = -static -Wl,--stack,67108864
+else ifeq ($(TARGET),macos)
+PLATFORM_LIBS   =
+else
+PLATFORM_LIBS   = -ldl
+endif
+# arm64: minimap2's and abPOA's SSE2 code, on NEON through sse2neon
+ifeq ($(ARCH),arm64)
+CHARFLAGS = -fsigned-char # (char is signed on x86-64; unsigned on arm64 Linux)
+PLATFORM_CFLAGS += $(CHARFLAGS) -Isrc/compat/arm -D__SSE2__
+endif
 
 # ---- sources -------------------------------------------------------------
 SRC_OWN    = $(wildcard src/*.c) $(wildcard src/compat/*.c)
@@ -59,13 +108,20 @@ LASTZ_VER = $(shell sed -n 's/^\(VERSION_[A-Z]*\|REVISION_DATE\)=\(.*\)/-D\1=\\"
 LASTZ_OBJ = $(SRC_LASTZ:$(V)/lastz/%.c=$(BUILD)/obj/lastz/%.o)
 $(BUILD)/obj/lastz/%.o: $(V)/lastz/%.c Makefile
 	@mkdir -p $(dir $@)
-	$(CC) -std=gnu99 -O3 -g -D_FILE_OFFSET_BITS=64 -D_LARGEFILE_SOURCE -Dscore_type=I $(LASTZ_VER) \
+	$(CC) -std=gnu99 -O3 -g $(FPFLAGS) $(CHARFLAGS) -D_FILE_OFFSET_BITS=64 -D_LARGEFILE_SOURCE -Dscore_type=I $(LASTZ_VER) \
 	    -DSUBVERSION_REV=\"\" -Dmain=lastz_main -w -c -o $@ $<
+ifeq ($(TARGET),macos) # (no objcopy: ld makes the others private)
+$(BUILD)/obj/lastz_all.o: $(LASTZ_OBJ)
+	ld -r -exported_symbol _lastz_main -o $@ $(LASTZ_OBJ)
+else
 $(BUILD)/obj/lastz_all.o: $(LASTZ_OBJ)
 	ld -r -o $@.tmp $(LASTZ_OBJ)
 	objcopy --keep-global-symbol=lastz_main $@.tmp $@
 	rm -f $@.tmp
+endif
+ifneq ($(TARGET),windows) # (lastz runs as a process of its own)
 OBJ += $(BUILD)/obj/lastz_all.o
+endif
 
 # ---- per-ISA objects -----------------------------------------------------
 ifeq ($(ARCH),x86_64)
@@ -77,15 +133,22 @@ flag_sse2 = -msse2 -U__SSE4_1__
 flag_sse41 = -msse4.1
 flag_avx2 = -mavx2
 flag_avx512bw = -mavx512bw
+else ifeq ($(ARCH),arm64)
+# as minimap2's own arm64 build: its SSE2 code through sse2neon (NEON);
+# abPOA's SSE2 code likewise; no CPU dispatch
+MM2_SIMD = $(addprefix $(BUILD)/obj/$(V)/minimap2/, ksw2_extz2_sse.o ksw2_extd2_sse.o ksw2_exts2_sse.o ksw2_ll_sse.o)
+ABPOA_SIMD = $(BUILD)/obj/$(V)/abPOA/src/abpoa_align_simd.o
+$(MM2_SIMD): XFLAGS = -DHAVE_KALLOC
+$(ABPOA_SIMD): XFLAGS = -include src/compat/abpoa_rename.h
 else
-$(error only x86_64 is set up so far)
+$(error $(MACHINE): only x86-64 and arm64 are set up)
 endif
 OBJ += $(MM2_SIMD) $(ABPOA_SIMD)
 
 # ---- rules ---------------------------------------------------------------
-all: $(BUILD)/icactus
+all: $(BUILD)/icactus$(EXE)
 
-$(BUILD)/icactus: $(OBJ)
+$(BUILD)/icactus$(EXE): $(OBJ)
 	$(CC) -o $@ $(OBJ) $(LDFLAGS) $(LDLIBS)
 
 $(BUILD)/obj/%.o: %.c Makefile src/compat/threadio.h

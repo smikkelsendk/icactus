@@ -44,13 +44,34 @@ int *cc_opterr_p(void);
 
 int cc_pthread_create(pthread_t *thread, const pthread_attr_t *attr, void *(*fn)(void *), void *arg);
 
-#ifdef __EMSCRIPTEN__
-/* stable sorts, as glibc's (src/compat/stablesort.c) */
+#ifdef _WIN32
+#include "posix_win.h"
+#endif
+
+/* Outside glibc, what glibc's would give, so that the output is the same
+ * everywhere (src/compat/stablesort.c, glibc_rand.c):
+ *  - stable sorts: glibc's qsort is a merge sort; others order equal
+ *    elements otherwise (sonLib's safesort.h then takes glibc's qsort_r)
+ *  - rand, srand and rand_r: glibc's generators (not WebAssembly's: musl's,
+ *    as it always had) */
+#if defined(__EMSCRIPTEN__) || !defined(__GLIBC__)
+#define CC_STABLE_SORT 1
 #include <stdlib.h>
 void cc_qsort(void *base, size_t n, size_t s, int (*cmp)(const void *, const void *));
 void cc_qsort_r(void *base, size_t n, size_t s, int (*cmp)(const void *, const void *, void *), void *arg);
 #define qsort cc_qsort
 #define qsort_r cc_qsort_r
+#endif
+#if !defined(__EMSCRIPTEN__) && !defined(__GLIBC__)
+#define CC_GLIBC_RAND 1
+int cc_rand(void);
+void cc_srand(unsigned seed);
+int cc_rand_r(unsigned *seed);
+#undef RAND_MAX
+#define RAND_MAX 2147483647
+#define rand() cc_rand()
+#define srand(s) cc_srand(s)
+#define rand_r(s) cc_rand_r(s)
 #endif
 
 #ifndef CC_THREADIO_IMPL

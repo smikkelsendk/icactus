@@ -11,7 +11,7 @@
 #ifndef SAFESORT_H
 #define SAFESORT_H
 
-#ifdef __linux__
+#if defined(__linux__) || defined(__EMSCRIPTEN__) || defined(CC_STABLE_SORT) /* icactus: its qsort_r */
 /* linux version */
 #define _GNU_SOURCE
 #include <stdlib.h>

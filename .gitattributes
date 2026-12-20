@@ -1,0 +1,7 @@
+# Test inputs and expected outputs are compared byte for byte: never let
+# git convert their line ends (Windows checkouts with core.autocrlf).
+tests/** -text
+web/examples/** -text
+*.sh text eol=lf
+*.py text eol=lf
+Makefile text eol=lf

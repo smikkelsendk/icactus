@@ -23,14 +23,29 @@ WebAssembly and runs in a web page, where the genomes stay on your computer.
 - **In the browser**: [`web/`](web/) is a page around the WebAssembly build, with an LCB viewer and an
   alignment viewer for each LCB.
 
+## Getting it
+
+Prebuilt binaries for Linux (x86-64, arm64), macOS (Apple Silicon, Intel) and Windows (x86-64) are attached
+to the [releases](https://github.com/smikkelsendk/icactus/releases): one file each, nothing else to install.
+All give the same output, byte for byte, with one exception: the Windows build cannot run lastz (which
+needs a process of its own), so there pairalign, icactus's own lastz-like aligner, maps distant genomes in
+`--mapper auto` (as in the web page), and `--mapper lastz` is not available.
+
 ## Building
 
-Needs a C compiler with OpenMP, pthreads and zlib (Linux; macOS untested), and Python 3 for one build step.
+Needs a C compiler, pthreads and zlib, OpenMP if there is one, and Python 3 for one build step.
 
 ```sh
 make            # build/icactus
 make test       # aligns two small datasets and checks the results
 ```
+
+- **Linux** (x86-64, arm64): gcc or clang; `make LDFLAGS=-static` for a binary that runs on any Linux.
+- **macOS** (Apple Silicon, Intel): Xcode's command line tools, and `brew install libomp` for OpenMP
+  (linked in; without it, Cactus's parallel loops run on one thread).
+- **Windows**: [MSYS2](https://www.msys2.org/)'s UCRT64 shell, with `pacman -S make python
+  mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-zlib`; `make` gives `build/icactus.exe`, which runs
+  without MSYS2.
 
 The web page needs [Emscripten](https://emscripten.org/) (tested with 7.0.5):
 
@@ -43,7 +58,8 @@ make serve      # serves web/ at http://localhost:8000 with the headers threads 
 
 ## Use
 
-A seqfile names the genomes, one FASTA file each, optionally after a rooted Newick tree:
+A seqfile names the genomes, one FASTA file each (gzipped or not, Unix or Windows line ends), optionally
+after a rooted Newick tree:
 
 ```
 ((human:0.006,chimp:0.006):0.002,gorilla:0.008);
@@ -126,8 +142,11 @@ one, 2.5-4 times slower.
 
 `make test` runs [`tests/run_tests.sh`](tests/run_tests.sh): it aligns the web page's example genomes (without
 a tree) and Cactus's evolverMammals test data, checks every MAF row and XMFA entry against the genomes
-(`tools/maf_check.py`, `tools/xmfa_check.py`), compares the output with the expected checksums, and, after
-`make web`, checks that the web build gives the same MAF in Node.js.
+(`tools/maf_check.py`, `tools/xmfa_check.py`), compares the output with the expected checksums (the same on
+every platform; `tests/expected-nolastz/` for the Windows build), checks inputs that once went wrong
+(gzipped and Windows-line-end FASTA, identical genomes, a genome missing from the tree, a file that is not
+FASTA), and, after `make web`, checks that the web build gives the same MAF in Node.js. GitHub Actions runs
+them on Linux, macOS and Windows for every push.
 
 ## Layout
 
@@ -142,7 +161,8 @@ a tree) and Cactus's evolverMammals test data, checks every MAF row and XMFA ent
 ## Licence and citation
 
 icactus's own code is under the MIT licence ([LICENSE](LICENSE)). The code in `vendor/` keeps its projects'
-licences: MIT, and Apache 2.0 for QuickTree ([vendor/licenses/README.md](vendor/licenses/README.md)).
+licences: MIT, and Apache 2.0 for QuickTree ([vendor/licenses/README.md](vendor/licenses/README.md), which
+also lists the runtime libraries the release binaries contain).
 
 icactus is an independent project, not an official Cactus release. If you use it, please cite Cactus:
 

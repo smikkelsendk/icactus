@@ -33,7 +33,6 @@
 #include <ftw.h>
 #include <getopt.h>
 #include <pthread.h>
-#include <spawn.h>
 #include <inttypes.h>
 #include <limits.h>
 #include <stdarg.h>
@@ -43,10 +42,25 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
-#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #include <zlib.h>
+#ifndef ICACTUS_NO_PROCESSES
+#include <spawn.h>
+#include <sys/wait.h>
+#endif
+#ifdef __APPLE__
+#include <mach-o/dyld.h> // _NSGetExecutablePath
+#endif
+
+/* fopen's "e" (close on exec): glibc's; elsewhere spawned programs get only
+ * the files given them (POSIX_SPAWN_CLOEXEC_DEFAULT on macOS), or there are
+ * none (Windows: no processes) */
+#ifdef __GLIBC__
+#define FOPEN_E "e"
+#else
+#define FOPEN_E ""
+#endif
 
 #include "sonLib.h"
 #include "c2h_maf.h"
@@ -279,7 +293,7 @@ static const char *cmd_err(Ctx *ctx, Cmd *c) { return c->err ? c->err : ctx->log
  * last of them are shown too, so the reason is on screen. */
 static void add_to_log(const char *path, const char *buf, size_t len) {
     if (len == 0) return;
-    FILE *f = fopen(path, "ae");
+    FILE *f = fopen(path, "a" FOPEN_E);
     if (f == NULL) return;
     fwrite(buf, 1, len, f);
     fclose(f);
@@ -307,7 +321,7 @@ static void show_last_lines(const char *buf, size_t len, int max) {
 
 static char *read_all(const char *path, size_t *len) {
     *len = 0;
-    FILE *f = fopen(path, "rbe");
+    FILE *f = fopen(path, "rb" FOPEN_E);
     if (f == NULL) return NULL;
     char *buf = NULL;
     size_t cap = 0, n;
@@ -322,13 +336,12 @@ static char *read_all(const char *path, size_t *len) {
 
 /* start a command: a process of this binary (which dispatches on argv[0]),
  * in c->cwd, with stdin c->in, stdout c->out and stderr the log */
+#ifndef ICACTUS_NO_PROCESSES
 extern char **environ;
-
-static pid_t cmd_start(Ctx *ctx, Cmd *c) {
-#ifdef ICACTUS_NO_PROCESSES
-    st_errAbort("icactus: %s would run as a program of its own, which this build cannot start",
-                (char *)stList_get(c->argv, 0));
 #endif
+
+#ifndef ICACTUS_NO_PROCESSES
+static pid_t cmd_start(Ctx *ctx, Cmd *c) {
     log_cmd(ctx, c);
     // no fflush(NULL): the child's image is replaced, so there is no stdio
     // buffer to duplicate; and since glibc 2.41 it also resets input streams,
@@ -345,7 +358,15 @@ static pid_t cmd_start(Ctx *ctx, Cmd *c) {
     for (int64_t i = 0; i < n; i++) argv[i] = stList_get(c->argv, i);
     argv[n] = NULL;
     pid_t pid;
-    int r = posix_spawn(&pid, ctx->self, &fa, NULL, argv, environ);
+    posix_spawnattr_t *attr = NULL;
+#ifdef __APPLE__ // only the files above, the others close
+    posix_spawnattr_t sa;
+    posix_spawnattr_init(&sa);
+    posix_spawnattr_setflags(&sa, POSIX_SPAWN_CLOEXEC_DEFAULT);
+    attr = &sa;
+#endif
+    int r = posix_spawn(&pid, ctx->self, &fa, attr, argv, environ);
+    if (attr) posix_spawnattr_destroy(attr);
     posix_spawn_file_actions_destroy(&fa);
     free(argv);
     if (r != 0) st_errAbort("icactus: cannot start %s: %s", (char *)stList_get(c->argv, 0), strerror(r));
@@ -365,6 +386,7 @@ static void cmd_check(Ctx *ctx, Cmd *c, int status) {
                 WIFEXITED(status) ? "exit status" : "signal", WIFEXITED(status) ? WEXITSTATUS(status) : WTERMSIG(status),
                 line, cmd_err(ctx, c));
 }
+#endif
 
 /* ------------------------------------------------------------------ */
 /* commands in this process                                            */
@@ -472,7 +494,7 @@ static bool cmd_run_here(Ctx *ctx, Cmd *c) {
     FILE *out = NULL, *log = open_memstream(&msg_buf, &msg_len);
     if (log == NULL) st_errAbort("icactus: out of memory");
     if (c->out) {
-        out = fopen(c->out, c->append ? "ae" : "we");
+        out = fopen(c->out, c->append ? "a" FOPEN_E : "w" FOPEN_E);
         if (out == NULL) st_errAbort("icactus: cannot write %s: %s", c->out, strerror(errno));
     }
     FILE *old_out, *old_err;
@@ -514,6 +536,11 @@ static void cmd_run(Ctx *ctx, Cmd *c) {
     double t = since_start();
     last_wait = 0;
     bool here = cmd_run_here(ctx, c);
+#ifdef ICACTUS_NO_PROCESSES
+    if (!here)
+        st_errAbort("icactus: %s would run as a program of its own, which this build cannot start",
+                    (char *)stList_get(c->argv, 0));
+#else
     if (!here) {
         static int64_t n_spawned = 0;
         free(c->spawn_err);
@@ -524,6 +551,7 @@ static void cmd_run(Ctx *ctx, Cmd *c) {
             if (errno != EINTR) st_errAbort("icactus: waitpid: %s", strerror(errno));
         cmd_check(ctx, c, status);
     }
+#endif
     if (steps_file) {
         int64_t n = stList_length(c->argv);
         const char *name = stList_get(c->argv, 0);
@@ -1351,8 +1379,8 @@ static void usage(void) {
 }
 
 static int remove_entry(const char *path, const struct stat *st, int flag, struct FTW *ftw) {
-    (void)st, (void)flag, (void)ftw;
-    return remove(path);
+    (void)st, (void)ftw;
+    return flag == FTW_DP ? rmdir(path) : remove(path); // (Windows: remove takes files only)
 }
 
 int icactus_align_main(int argc, char *argv[]) {
@@ -1413,9 +1441,14 @@ int icactus_align_main(int argc, char *argv[]) {
 #ifdef ICACTUS_NO_PROCESSES
     if (ctx.subprocesses) st_errAbort("icactus: --subprocesses: this build cannot start programs");
 #else
+#ifdef __APPLE__
+    uint32_t size = sizeof(ctx.self);
+    if (_NSGetExecutablePath(ctx.self, &size) != 0) st_errAbort("icactus: cannot find its own executable");
+#else
     ssize_t n = readlink("/proc/self/exe", ctx.self, sizeof(ctx.self) - 1);
     if (n <= 0) st_errAbort("icactus: cannot find its own executable (/proc/self/exe)");
     ctx.self[n] = '\0';
+#endif
 #endif
 
     ctx.params = config ? cactusParams_load((char *)config) : cactusParams_load_default();
@@ -1449,13 +1482,13 @@ int icactus_align_main(int argc, char *argv[]) {
     unlink(ctx.log_path), unlink(ctx.commands_path);
     // threads of the steps' own (OpenMP's) log there; this program's own
     // threads keep the terminal
-    FILE *default_log = fopen(ctx.log_path, "ae");
+    FILE *default_log = fopen(ctx.log_path, "a" FOPEN_E);
     if (default_log == NULL) st_errAbort("icactus: cannot write %s", ctx.log_path);
     setvbuf(default_log, NULL, _IOLBF, 0);
     cc_set_stdio(NULL, cc_real_stderr(), NULL, NULL);
     cc_set_default_stderr(default_log);
     char *steps_path = stString_print("%s/steps.tsv", ctx.work);
-    steps_file = fopen(steps_path, "we");
+    steps_file = fopen(steps_path, "w" FOPEN_E);
     if (steps_file == NULL) st_errAbort("icactus: cannot write %s", steps_path);
     setvbuf(steps_file, NULL, _IOLBF, 0);
     fprintf(steps_file, "kind\tstart\tseconds\twait\tlevel\twhat\twhere\n");

@@ -15,6 +15,12 @@
  */
 #include <stdio.h>
 #include <string.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
+
+#define ICACTUS_VERSION "v1.0.0 (based on Progressive Cactus 4.0.0)"
 
 int cactus_consolidated_main(int argc, char *argv[]);
 int paffy_main(int argc, char *argv[]);
@@ -60,15 +66,28 @@ static const int n_commands = sizeof(commands) / sizeof(commands[0]);
 static void usage(void) {
     fprintf(stderr, "Usage: icactus [command] [options]\n\nCommands:\n");
     for (int i = 0; i < n_commands; i++) fprintf(stderr, "  %-22s %s\n", commands[i].name, commands[i].help);
-    fprintf(stderr, "\nWith no command, 'align' is run. 'icactus <command> --help' for options.\n");
+    fprintf(stderr, "\nWith no command, 'align' is run. 'icactus <command> --help' for options;\n"
+                    "icactus --version for the version.\n");
 }
 
 int main(int argc, char *argv[]) {
+#ifdef _WIN32
+    // files as they are, '\n' not "\r\n": the same output as elsewhere
+    _set_fmode(_O_BINARY);
+    _setmode(0, _O_BINARY), _setmode(1, _O_BINARY), _setmode(2, _O_BINARY);
+#endif
     const char *base = strrchr(argv[0], '/');
+#ifdef _WIN32
+    if (strrchr(base ? base : argv[0], '\\')) base = strrchr(base ? base : argv[0], '\\');
+#endif
     base = base ? base + 1 : argv[0];
     for (int i = 0; i < n_commands; i++) // called through a link named after a command
         if (strcmp(base, commands[i].name) == 0) return commands[i].fn(argc, argv);
     if (argc >= 2) {
+        if (strcmp(argv[1], "--version") == 0 || strcmp(argv[1], "version") == 0) {
+            printf("icactus %s\n", ICACTUS_VERSION);
+            return 0;
+        }
         if (strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "help") == 0) {
             usage();
             return 0;

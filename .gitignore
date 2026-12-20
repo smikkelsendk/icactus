@@ -7,3 +7,4 @@ __pycache__/
 *.work/
 build-asan/
 build-tsan/
+build-noproc/

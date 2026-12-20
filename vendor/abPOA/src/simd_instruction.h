@@ -16,7 +16,11 @@
 
 
 #ifndef USE_SIMDE
+#if defined(__aarch64__) || defined(__arm64__) // icactus: SSE2 on NEON (minimap2's sse2neon)
+#include <emmintrin.h>
+#else
 #include <immintrin.h>
+#endif
 #else // use SIMDE
 #ifdef __AVX512BW__
 #include "simde/simde/x86/avx512.h"
@@ -50,7 +54,7 @@
 #define SIMD_AVX512BW 0x200
 
 // Platform-portable aligned allocation/deallocation
-#ifdef _MSC_VER
+#if defined(_MSC_VER) || defined(_WIN32) // icactus: MinGW too
   #include <malloc.h>
   static void SIMDFree(void *ptr) { _aligned_free(ptr); }
 #else
@@ -421,7 +425,7 @@ extern "C" {
 // int simd_check(void);
 
 static void *SIMDMalloc(size_t size, size_t align) {
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) || defined(_WIN32) // icactus: MinGW too
     void *ret = _aligned_malloc(size, align);
     if (ret == NULL) {
         fprintf(stderr, "[%s] _aligned_malloc fail! Size: %zu\n", __func__, size);

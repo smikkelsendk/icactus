@@ -16,3 +16,10 @@ to them). Each keeps its own licence:
 | `lastz/` | [LASTZ](https://github.com/lastz/lastz) | MIT | `lastz.txt` |
 | `minimap2/` | [minimap2](https://github.com/lh3/minimap2) 2.30 | MIT | `minimap2.txt` |
 | `quicktree/` | QuickTree 1.1, as bundled with sonLib ([upstream](https://github.com/khowe/quicktree)) | Apache 2.0 | `quicktree.txt` |
+| `minimap2/sse2neon/` | sse2neon (SSE2 on NEON, for arm64), as bundled with minimap2 | MIT | `minimap2.txt` |
+
+The release binaries also contain their compiler's runtime libraries, linked
+in: zlib (zlib licence), OpenMP (GCC's libgomp, GPL with the runtime library
+exception; on macOS LLVM's libomp, Apache 2.0 with LLVM exceptions), and on
+Windows MinGW-w64's runtime and winpthreads (Zope Public License 2.1,
+`winpthreads.txt`).

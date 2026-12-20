@@ -1,14 +1,15 @@
 /*
- * WebAssembly build only: qsort and qsort_r as stable merge sorts.
+ * Builds outside glibc (WebAssembly, macOS, Windows): qsort and qsort_r as
+ * stable merge sorts.
  *
  * glibc's qsort is a merge sort (stable) when it can allocate the buffer,
  * which it always can at the sizes here (glibc 2.39 brought it back);
  * Emscripten's musl qsort is a smoothsort, which orders equal elements
  * differently. A stable sort's result is fully defined, so this one gives
  * the order glibc gives, and so the same alignments as the native build.
- * Native builds use the C library's (this file is then empty).
+ * glibc builds use glibc's (this file is then empty).
  */
-#ifdef __EMSCRIPTEN__
+#ifdef CC_STABLE_SORT
 #include <stdlib.h>
 #include <string.h>
 

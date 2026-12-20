@@ -1395,7 +1395,7 @@ int icactus_align_main(int argc, char *argv[]) {
     int64_t max_gap = 100, lcb_min_weight = 1000;
     long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
     ctx.threads = ncpu > 0 ? (int)ncpu : 1;
-#ifdef ICACTUS_NO_PROCESSES
+#ifdef __EMSCRIPTEN__
     // WebAssembly: one address space of at most 4 GB, a 64 MB stack per thread
     if (ctx.threads > 4) ctx.threads = 4;
 #endif

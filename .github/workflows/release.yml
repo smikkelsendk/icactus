@@ -75,7 +75,7 @@ jobs:
       - uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
-          install: make diffutils gzip python zip mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-zlib
+          install: make diffutils gzip python zip mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-zlib mingw-w64-ucrt-x86_64-libgomp
       - name: build
         run: |
           gcc --version

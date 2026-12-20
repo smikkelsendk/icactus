@@ -44,7 +44,7 @@ make test       # aligns two small datasets and checks the results
 - **macOS** (Apple Silicon, Intel): Xcode's command line tools, and `brew install libomp` for OpenMP
   (linked in; without it, Cactus's parallel loops run on one thread).
 - **Windows**: [MSYS2](https://www.msys2.org/)'s UCRT64 shell, with `pacman -S make python
-  mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-zlib`; `make` gives `build/icactus.exe`, which runs
+  mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-zlib mingw-w64-ucrt-x86_64-libgomp`; `make` gives `build/icactus.exe`, which runs
   without MSYS2.
 
 The web page needs [Emscripten](https://emscripten.org/) (tested with 7.0.5):

@@ -104,7 +104,7 @@ $(BUILD)/obj/src/compat/threadio.o: XFLAGS = -DCC_THREADIO_IMPL
 # lastz: its many generic global names are hidden by linking it into one
 # object whose only global symbol is lastz_main
 SRC_LASTZ = $(wildcard $(V)/lastz/*.c)
-LASTZ_VER = $(shell sed -n 's/^\(VERSION_[A-Z]*\|REVISION_DATE\)=\(.*\)/-D\1=\\"\2\\"/p' $(V)/lastz/version.mak)
+LASTZ_VER = $(shell sed -n -E 's/^(VERSION_[A-Z]*|REVISION_DATE)=(.*)/-D\1=\\"\2\\"/p' $(V)/lastz/version.mak)
 LASTZ_OBJ = $(SRC_LASTZ:$(V)/lastz/%.c=$(BUILD)/obj/lastz/%.o)
 $(BUILD)/obj/lastz/%.o: $(V)/lastz/%.c Makefile
 	@mkdir -p $(dir $@)

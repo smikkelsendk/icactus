@@ -856,6 +856,11 @@ int64_t destructRandomDir(char *tempDir) {
 
 char *getTempFile(void) {
     char *tmpdir = getenv("TMPDIR");
+#ifdef _WIN32 // icactus: Windows's own (there is no /tmp)
+    if (!tmpdir) tmpdir = getenv("TEMP");
+    if (!tmpdir) tmpdir = getenv("TMP");
+    if (!tmpdir) tmpdir = ".";
+#endif
     if (!tmpdir) {
         tmpdir = "/tmp";
     }

@@ -3489,3 +3489,19 @@ index 785631b..3b96abc 100644
 +#endif
 +
 +#endif
+diff --git a/sonLib/impl/commonC.c b/sonLib/impl/commonC.c
+index 59e1c15..b3bffc4 100644
+--- a/sonLib/impl/commonC.c
++++ b/sonLib/impl/commonC.c
+@@ -856,6 +856,11 @@ int64_t destructRandomDir(char *tempDir) {
+ 
+ char *getTempFile(void) {
+     char *tmpdir = getenv("TMPDIR");
++#ifdef _WIN32 // icactus: Windows's own (there is no /tmp)
++    if (!tmpdir) tmpdir = getenv("TEMP");
++    if (!tmpdir) tmpdir = getenv("TMP");
++    if (!tmpdir) tmpdir = ".";
++#endif
+     if (!tmpdir) {
+         tmpdir = "/tmp";
+     }

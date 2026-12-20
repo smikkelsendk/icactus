@@ -45,7 +45,11 @@ static void take(void) {
     if (holding) return;
     pthread_mutex_lock(&getopt_lock);
     holding = 1;
-    optind = 0; // glibc and musl: start over (a new argv)
+#if defined(__APPLE__) || defined(__FreeBSD__)
+    optreset = 1, optind = 1; // BSD's getopt: start over (a new argv)
+#else
+    optind = 0; // glibc, musl and MinGW: start over (a new argv)
+#endif
     opterr = t_opterr;
 }
 

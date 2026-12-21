@@ -20,7 +20,7 @@
 #include <io.h>
 #endif
 
-#define ICACTUS_VERSION "v1.0.0 (based on Progressive Cactus 4.0.0)"
+#define ICACTUS_VERSION "v1.1.0 (based on Progressive Cactus 4.0.0)"
 
 int cactus_consolidated_main(int argc, char *argv[]);
 int paffy_main(int argc, char *argv[]);

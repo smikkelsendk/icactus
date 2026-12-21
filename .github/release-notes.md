@@ -12,7 +12,7 @@ byte for byte. It is an independent project, not an official Cactus release
 and not endorsed by Cactus's authors. Please cite Cactus for the method,
 and Mauve (Darling et al. 2010, *PLoS ONE* 5:e11147) for LCBs.
 
-## Since v1.0.0
+## v1.1.0
 
 - Distant genomes are mapped with pairalign by default on every platform
   (it was lastz but for Windows), so every build, Windows and the web page

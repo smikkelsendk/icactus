@@ -12,6 +12,17 @@ byte for byte. It is an independent project, not an official Cactus release
 and not endorsed by Cactus's authors. Please cite Cactus for the method,
 and Mauve (Darling et al. 2010, *PLoS ONE* 5:e11147) for LCBs.
 
+## Since v1.0.0
+
+- Distant genomes are mapped with pairalign by default on every platform
+  (it was lastz but for Windows), so every build, Windows and the web page
+  included, now gives the same output. pairalign is as accurate as lastz
+  on the test data, and faster: it runs in threads (entero9, nine
+  enterobacteria: 58 s, where lastz took 90 s). `--mapper lastz` (not on
+  Windows) or `--set blast.autoFarMapper=lastz` keeps lastz.
+- pairalign itself is faster (about 1.7 times in one thread) and takes
+  `--threads=N`.
+
 ## v1.0.0
 
 The first release.

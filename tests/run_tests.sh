@@ -7,8 +7,8 @@
 #  - the XMFA's LCBs are consistent with the genomes (tools/xmfa_check.py),
 #  - the output is the same, byte for byte, as when these tests were made
 #    (tests/expected/*.md5): icactus is deterministic for a given thread count,
-#    on every platform; builds without lastz (Windows) map distant genomes
-#    with pairalign instead, so theirs are tests/expected-nolastz/*.md5,
+#    on every platform; builds with lastz (not Windows) also check it, as
+#    the mapper of distant genomes (evolverMammals-lastz),
 #  - the web build gives the native build's MAF.
 set -eu
 cd "$(dirname "$0")/.."
@@ -17,12 +17,7 @@ OUT=tests/out
 rm -rf "$OUT"
 mkdir -p "$OUT"
 fail=0
-if "$ICACTUS" --help 2>&1 | grep -q '^  lastz '; then
-	EXPECTED=tests/expected
-else
-	EXPECTED=tests/expected-nolastz
-	echo "(a build without lastz: pairalign maps distant genomes; expected output in $EXPECTED)"
-fi
+EXPECTED=tests/expected
 ok() { echo "  ok: $*"; }
 # (portable: macOS has BSD tools, Windows MSYS2's)
 md5() { if command -v md5sum > /dev/null; then md5sum | cut -d' ' -f1; else md5 -q; fi; }
@@ -38,11 +33,12 @@ genome_dir() {
 	done
 }
 
-run() { # NAME SEQFILE: align, check, compare with the expected output
+run() { # NAME SEQFILE [OPTION...]: align, check, compare with the expected output
 	name=$1 seqfile=$2
+	shift 2
 	echo "$name:"
 	t0=$(now)
-	if ! "$ICACTUS" align -t 4 --xmfa "$OUT/$name.xmfa" "$seqfile" "$OUT/$name.maf" > "$OUT/$name.log" 2>&1; then
+	if ! "$ICACTUS" align -t 4 "$@" --xmfa "$OUT/$name.xmfa" "$seqfile" "$OUT/$name.maf" > "$OUT/$name.log" 2>&1; then
 		bad "icactus align failed (see $OUT/$name.log)"
 		return
 	fi
@@ -70,6 +66,11 @@ printf 'strainA web/examples/strainA.fa\nstrainB web/examples/strainB.fa\nstrain
 run example "$OUT/example.txt"
 # five simulated mammal chromosome pieces (Cactus's own test data)
 run evolverMammals tests/data/evolverMammals.txt
+if "$ICACTUS" --help 2>&1 | grep -q '^  lastz '; then
+	run evolverMammals-lastz tests/data/evolverMammals.txt --set blast.autoFarMapper=lastz
+else
+	echo "(a build without lastz: evolverMammals-lastz not run)"
+fi
 
 # inputs that once failed or went wrong
 echo "inputs:"

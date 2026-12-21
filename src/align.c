@@ -74,13 +74,10 @@
 /* ------------------------------------------------------------------ */
 /* context                                                             */
 
-/* where --mapper auto sends distant pairs: lastz, a program of its own, or
- * (built without programs, ICACTUS_NO_PROCESSES: WebAssembly) pairalign */
-#ifdef ICACTUS_NO_PROCESSES
+/* where --mapper auto sends distant pairs: pairalign, on every platform (as
+ * accurate as lastz, faster in its threads, and the same output where lastz,
+ * a program of its own, cannot run: WebAssembly, Windows) */
 #define FAR_MAPPER "pairalign"
-#else
-#define FAR_MAPPER "lastz"
-#endif
 
 typedef struct {
     char self[PATH_MAX]; // this binary
@@ -676,7 +673,7 @@ static Chunked *chunked_prepare(Ctx *ctx, const char *dir, stHash *chunk_cache, 
     stList *ca = chunks_of(ctx, dir, chunk_cache, fa_a), *cb = chunks_of(ctx, dir, chunk_cache, fa_b);
     // mapper auto (icactus only): minimap2 up to <blast autoMaxMinimap2Distance>
     // (default 0.10; there it aligns rearranged genomes as well as lastz, with
-    // fewer false hits, in a third of the time), lastz beyond. -p 0.02 -N 100:
+    // fewer false hits, in a third of the time), pairalign beyond. -p 0.02 -N 100:
     // every copy a repeat or duplication has (minimap2 drops the secondary
     // hits under 0.8 of the best by default, which loses diverged paralogs)
     const char *mapper = blast_attr(ctx, "mapper");
@@ -1364,14 +1361,14 @@ static void usage(void) {
             "  -t, --threads N       parallel jobs and threads (default: all CPUs)\n"
             "  -c, --config FILE     Cactus config XML (default: built in, upstream's)\n"
             "      --mapper NAME     auto (default): per pair, minimap2 up to distance\n"
-            "                        0.10 in the tree, lastz beyond (blast.\n"
+            "                        0.10 in the tree, pairalign beyond (blast.\n"
             "                        autoMaxMinimap2Distance, autoMinimap2Params,\n"
-            "                        autoFarMapper); lastz (upstream's: with it every\n"
-            "                        level is as upstream's, byte for byte); pairalign\n"
-            "                        (icactus's own, lastz's method, in this process);\n"
+            "                        autoFarMapper); pairalign (icactus's own, lastz's\n"
+            "                        method, in this process); lastz (upstream's: with\n"
+            "                        it every level is as upstream's, byte for byte;\n"
+            "                        not in the Windows and WebAssembly builds);\n"
             "                        minimap2 (fast, close genomes). With --config, the\n"
-            "                        default is the config's <blast mapper>. The\n"
-            "                        WebAssembly build has no lastz: pairalign instead\n"
+            "                        default is the config's <blast mapper>\n"
             "      --preprocessed    the FASTAs are already sanitized and masked as by\n"
             "                        Cactus's preprocessor (headers id=GENOME|name)\n"
             "      --noMask          no repeat masking (icactus mask, in place of Cactus's\n"

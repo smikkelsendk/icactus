@@ -36,8 +36,9 @@
  * --maxwordcount=N (seeds of more target hits than N are ignored; 0: no
  * limit, the default); --ambiguous=, --queryhspbest=, --format= are
  * accepted and ignored. --threads=N (1): query records' strands are searched
- * at once, in up to N threads; the output is the same in any number. File names may carry lastz's [actions] (ignored:
- * every record is used, named up to its first blank).
+ * at once, in up to N threads; the output is the same in any number. File
+ * names may carry lastz's [actions] (ignored: every record is used, named up
+ * to its first blank).
  */
 #include <inttypes.h>
 #include <stdbool.h>

@@ -27,9 +27,8 @@ WebAssembly and runs in a web page, where the genomes stay on your computer.
 
 Prebuilt binaries for Linux (x86-64, arm64), macOS (Apple Silicon, Intel) and Windows (x86-64) are attached
 to the [releases](https://github.com/smikkelsendk/icactus/releases): one file each, nothing else to install.
-All give the same output, byte for byte, with one exception: the Windows build cannot run lastz (which
-needs a process of its own), so there pairalign, icactus's own lastz-like aligner, maps distant genomes in
-`--mapper auto` (as in the web page), and `--mapper lastz` is not available.
+All give the same output, byte for byte, as does the web page. The one difference: `--mapper lastz` is not
+available on Windows (lastz needs a process of its own); the default mapper does not use it.
 
 ## Building
 
@@ -80,7 +79,7 @@ Main options of `icactus align` (`icactus align --help` lists all):
 | Option | |
 |---|---|
 | `-t N` | threads (default: all CPUs) |
-| `--mapper auto\|lastz\|minimap2\|pairalign` | how genome pairs are aligned. `auto` (default): minimap2 for pairs up to 0.10 apart in the tree, lastz beyond. `lastz` is upstream Cactus's |
+| `--mapper auto\|lastz\|minimap2\|pairalign` | how genome pairs are aligned. `auto` (default): minimap2 for pairs up to 0.10 apart in the tree, pairalign beyond. `lastz` is upstream Cactus's (not on Windows) |
 | `--xmfa FILE` | also write XMFA and its backbone, for Mauve |
 | `--lcbMinWeight N` | drop LCBs of fewer aligned columns (default 1000), as Mauve's breakpoint elimination |
 | `--root-only` | only alignments that reach the root, as `hal2maf --refGenome ROOT` |
@@ -97,9 +96,11 @@ The other commands (`icactus --help`) are the upstream tools built in (`cactus_c
 - **One process.** Cactus runs its steps as separate programs under Toil, passing files. icactus runs the same
   C code in threads and passes the alignments between steps in memory. `--subprocesses` runs every step as its
   own command instead, as a reference.
-- **Mappers.** Cactus aligns genome pairs with lastz. icactus also offers minimap2, for close genomes, and
-  pairalign, its own implementation of lastz's method (spaced seeds, ungapped then gapped x-drop extension,
-  lastz's scoring) for the WebAssembly build, which cannot start lastz. `auto` picks one per pair by its distance in the tree.
+- **Mappers.** Cactus aligns genome pairs with lastz. icactus maps close genomes with minimap2 and distant ones
+  with pairalign, its own implementation of lastz's method (spaced seeds, ungapped then gapped x-drop extension,
+  lastz's scoring): as accurate as lastz on our tests, faster, as it runs in threads of icactus's process, and
+  the same on every platform, the browser included. `auto` picks one per pair by its distance in the tree;
+  lastz itself is still built in (`--mapper lastz`, but for Windows).
 - **Repeat masking.** Cactus masks repeats with Red. `icactus mask` does the simple part of what Red does
   (masks stretches of unusually frequent k-mers) plus low-complexity masking with minimap2's sdust; FASTA files
   that are already soft-masked keep their masking.
@@ -116,26 +117,27 @@ indels, inversions, translocations and duplications; `sim9-far` at twice the dis
 
 | Dataset | icactus | Cactus 4.0.0 | progressiveMauve |
 |---|---|---|---|
-| sim9 | 15 s | 773 s | 249 s |
-| sim9-far | 26 s | 780 s | 684 s |
+| sim9 | 12 s | 773 s | 249 s |
+| sim9-far | 33 s | 780 s | 684 s |
 | yersinia | 13 s | 487 s | 64 s |
-| entero9 | 88 s | 934 s | 882 s |
+| entero9 | 58 s | 934 s | 882 s |
 
 Accuracy against the true alignment of the simulations, over every aligned pair of bases (recall: true pairs
 found; precision: pairs found that are true):
 
 | Dataset | Aligner | Recall | Precision | F1 |
 |---|---|---|---|---|
-| sim9 | icactus | 0.972 | 0.957 | 0.965 |
+| sim9 | icactus | 0.970 | 0.955 | 0.962 |
 | | Cactus | 0.932 | 0.990 | 0.960 |
 | | progressiveMauve | 0.911 | 0.959 | 0.935 |
-| sim9-far | icactus | 0.936 | 0.907 | 0.921 |
+| sim9-far | icactus | 0.937 | 0.907 | 0.921 |
 | | Cactus | 0.909 | 0.948 | 0.928 |
 | | progressiveMauve | 0.801 | 0.911 | 0.853 |
 
 icactus finds more of the true alignment than Cactus (more of the duplicated copies in particular) at a
 somewhat lower precision; many of its false pairs are between repeats the simulation's root genome already
-had, which are hard to tell apart for any aligner. The WebAssembly build gives the same output as the native
+had, which are hard to tell apart for any aligner. With lastz in place of pairalign for distant genomes
+(`--set blast.autoFarMapper=lastz`) the F1 is 0.965 and 0.921, in 17 s and 35 s (entero9: 90 s). The WebAssembly build gives the same output as the native
 one, 2.5-4 times slower.
 
 ## Tests
@@ -143,7 +145,7 @@ one, 2.5-4 times slower.
 `make test` runs [`tests/run_tests.sh`](tests/run_tests.sh): it aligns the web page's example genomes (without
 a tree) and Cactus's evolverMammals test data, checks every MAF row and XMFA entry against the genomes
 (`tools/maf_check.py`, `tools/xmfa_check.py`), compares the output with the expected checksums (the same on
-every platform; `tests/expected-nolastz/` for the Windows build), checks inputs that once went wrong
+every platform), checks inputs that once went wrong
 (gzipped and Windows-line-end FASTA, identical genomes, a genome missing from the tree, a file that is not
 FASTA), and, after `make web`, checks that the web build gives the same MAF in Node.js. GitHub Actions runs
 them on Linux, macOS and Windows for every push.

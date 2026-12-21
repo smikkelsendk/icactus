@@ -35,7 +35,8 @@
  * (hspthresh) --xdrop=S (910) --ydrop=S (9400) --notransition
  * --maxwordcount=N (seeds of more target hits than N are ignored; 0: no
  * limit, the default); --ambiguous=, --queryhspbest=, --format= are
- * accepted and ignored. File names may carry lastz's [actions] (ignored:
+ * accepted and ignored. --threads=N (1): query records' strands are searched
+ * at once, in up to N threads; the output is the same in any number. File names may carry lastz's [actions] (ignored:
  * every record is used, named up to its first blank).
  */
 #include <inttypes.h>
@@ -45,12 +46,20 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "khash.h"
 
-KHASH_MAP_INIT_INT(seed, uint64_t)  // key -> start << 32 | count in the position array
-
-static __thread int64_t stat_ext, stat_cells, stat_hsps; // printed with PAIRALIGN_STATS set
-static __thread double stat_t_hsp, stat_t_gapped;
+/* the work done (printed with PAIRALIGN_STATS set): counted per thread, as
+ * pairalign runs in threads of icactus, and summed per run */
+typedef struct {
+    int64_t ext, cells, hsps;
+    double t_hsp, t_gapped;
+} Stats;
+static __thread Stats pa_stat;
+#define stat_ext pa_stat.ext
+#define stat_cells pa_stat.cells
+#define stat_hsps pa_stat.hsps
+#define stat_t_hsp pa_stat.t_hsp
+#define stat_t_gapped pa_stat.t_gapped
+#include <pthread.h>
 #include <time.h>
 static double now(void) {
     struct timespec ts;
@@ -155,7 +164,7 @@ static inline int32_t sub_score(uint8_t x, uint8_t y) {
 
 static const char *SEED = "1110100110010101111";
 enum { SEED_SPAN = 19, SEED_WEIGHT = 12 };
-static __thread int care[SEED_WEIGHT];
+static const int care[SEED_WEIGHT] = { 0, 1, 2, 4, 7, 8, 11, 13, 15, 16, 17, 18 }; // the 1s of SEED
 
 /* the key of the seed at s (upper case ACGT at every care position), or -1 */
 static inline int64_t seed_key(const uint8_t *s) {
@@ -168,49 +177,50 @@ static inline int64_t seed_key(const uint8_t *s) {
     return key;
 }
 
+/* the target positions of each key, in order: those of key k are
+ * pos[start[k] .. start[k + 1]), a table of every key (64 MB: one memory
+ * access a lookup, where a hash table took three) */
+enum { NKEYS = 1 << (2 * SEED_WEIGHT) };
+
 typedef struct {
-    khash_t(seed) *h;
-    uint32_t *pos; // target positions, grouped by key
+    uint32_t *start; // NKEYS + 1
+    uint32_t *pos;
 } SeedIndex;
 
 static void index_build(SeedIndex *ix, const SeqSet *t, int step, int64_t max_count) {
-    ix->h = kh_init(seed);
-    int absent;
+    uint32_t *start = calloc(NKEYS + 1, sizeof(uint32_t));
+    if (start == NULL) {
+        fprintf(stderr, "pairalign: out of memory\n");
+        exit(1);
+    }
     for (int pass = 0; pass < 2; pass++) {
-        if (pass == 1) { // counts -> starts
-            uint64_t total = 0;
-            for (khiter_t k = kh_begin(ix->h); k != kh_end(ix->h); k++) {
-                if (!kh_exist(ix->h, k)) continue;
-                uint64_t c = kh_val(ix->h, k);
-                kh_val(ix->h, k) = total << 32; // count refilled below
-                total += c;
-            }
-            ix->pos = xrealloc(NULL, total * sizeof(uint32_t));
-        }
         for (int64_t r = 0; r < t->nrec; r++) {
             const Rec *rec = &t->recs[r];
             for (int64_t p = 0; p + SEED_SPAN <= rec->len; p += step) {
                 int64_t key = seed_key(t->s + rec->off + p);
                 if (key < 0) continue;
-                if (pass == 0) {
-                    khiter_t k = kh_put(seed, ix->h, (uint32_t)key, &absent);
-                    if (absent) kh_val(ix->h, k) = 0;
-                    kh_val(ix->h, k)++;
-                } else {
-                    khiter_t k = kh_get(seed, ix->h, (uint32_t)key);
-                    if (k == kh_end(ix->h)) continue; // too common (--maxwordcount)
-                    uint64_t v = kh_val(ix->h, k);
-                    uint64_t start = v >> 32, n = v & 0xffffffffu;
-                    ix->pos[start + n] = (uint32_t)(rec->off + p);
-                    kh_val(ix->h, k) = v + 1;
-                }
+                if (pass == 0) start[key + 1]++;
+                else if (start[key + 1] != UINT32_MAX) ix->pos[start[key + 1]++] = (uint32_t)(rec->off + p);
             }
         }
-        if (pass == 0 && max_count > 0) { // keys too common are not used
-            for (khiter_t k = kh_begin(ix->h); k != kh_end(ix->h); k++)
-                if (kh_exist(ix->h, k) && (int64_t)kh_val(ix->h, k) > max_count) kh_del(seed, ix->h, k);
+        if (pass == 0) { // counts -> where each key's positions go (in start[key + 1])
+            uint64_t total = 0;
+            for (int64_t k = 0; k < NKEYS; k++) {
+                uint32_t c = start[k + 1];
+                // keys too common (--maxwordcount) are not used: marked
+                if (max_count > 0 && (int64_t)c > max_count) start[k + 1] = UINT32_MAX;
+                else start[k + 1] = (uint32_t)total, total += c;
+            }
+            ix->pos = xrealloc(NULL, total * sizeof(uint32_t));
         }
     }
+    // start[k + 1] is now the end of key k: as the start of k + 1
+    uint32_t end = 0;
+    for (int64_t k = 0; k <= NKEYS; k++) {
+        if (start[k] == UINT32_MAX) start[k] = end; // an unused key: empty
+        end = start[k];
+    }
+    ix->start = start;
 }
 
 /* ------------------------------------------------------------------ */
@@ -230,12 +240,16 @@ static void ops_push(Ops *o, char c) {
 }
 
 typedef struct {
+    int32_t h, f; // the best score of a cell, and of those ending in a gap in b
+} HF;
+
+typedef struct {
     // per row: window [lo, hi) and where its traceback bytes start
     int64_t *lo, *hi, *off;
     int64_t rcap;
     uint8_t *tb;
     int64_t tbn, tbcap;
-    int32_t *H, *F, *Hn, *Fn; // previous and current row, indexed j - lo
+    HF *P, *N; // previous and current row, indexed j - lo
     int64_t wcap;
 } Dp;
 
@@ -254,10 +268,8 @@ static void dp_row_room(Dp *d, int64_t rows) {
 static void dp_width_room(Dp *d, int64_t w) {
     if (w <= d->wcap) return;
     d->wcap = w * 2;
-    d->H = xrealloc(d->H, d->wcap * sizeof(int32_t));
-    d->F = xrealloc(d->F, d->wcap * sizeof(int32_t));
-    d->Hn = xrealloc(d->Hn, d->wcap * sizeof(int32_t));
-    d->Fn = xrealloc(d->Fn, d->wcap * sizeof(int32_t));
+    d->P = xrealloc(d->P, d->wcap * sizeof(HF));
+    d->N = xrealloc(d->N, d->wcap * sizeof(HF));
 }
 
 static void dp_tb_room(Dp *d, int64_t n) {
@@ -333,13 +345,12 @@ static int32_t extend(Dp *d, const uint8_t *a, int64_t alen, const uint8_t *b, i
     dp_width_room(d, hi0 + 2);
     dp_tb_room(d, hi0);
     d->lo[0] = 0, d->off[0] = 0;
-    d->H[0] = d->F[0] = NEG_INF;
+    d->P[0] = (HF){ NEG_INF, NEG_INF };
     for (int64_t j = 0; j < hi0; j++) {
-        d->H[j + 1] = j == 0 ? 0 : -(O + X * (int32_t)j);
-        d->F[j + 1] = NEG_INF;
+        d->P[j + 1] = (HF){ j == 0 ? 0 : -(O + X * (int32_t)j), NEG_INF };
         d->tb[d->tbn++] = j == 0 ? TB_START : (TB_E | (j > 1 ? TB_E_EXT : 0));
     }
-    d->H[hi0 + 1] = d->F[hi0 + 1] = NEG_INF;
+    d->P[hi0 + 1] = (HF){ NEG_INF, NEG_INF };
     int64_t plo = 0, phi = hi0, i;
     for (i = 1; i <= alen; i++) {
         const int32_t *sub = SUB[a[i - 1]];
@@ -360,27 +371,25 @@ static int32_t extend(Dp *d, const uint8_t *a, int64_t alen, const uint8_t *b, i
         dp_width_room(d, room);
         dp_tb_room(d, room);
         d->off[i] = d->tbn, d->lo[i] = lo;
-        const int32_t *Hp = d->H - plo, *Fp = d->F - plo; // Hp[j + 1]: column j of the last row
-        int32_t *Hn = d->Hn - lo, *Fn = d->Fn - lo;      // Hn[j + 1]: column j of this one
+        const HF *Pp = d->P - plo; // Pp[j + 1]: column j of the last row
+        HF *Nn = d->N - lo;        // Nn[j + 1]: column j of this one
         uint8_t *tb = d->tb + d->tbn - lo;
         int32_t E = NEG_INF, Hleft = NEG_INF;
-        int64_t first_alive = -1, last_alive = -1, j;
-        j = lo;
+        int64_t j = lo;
         if (j == 0) { // column 0: only a gap in b (F) reaches it
-            int32_t hu = Hp[1], fu = Fp[1];
+            int32_t hu = Pp[1].h, fu = Pp[1].f;
             int32_t f_ext = fu - X, f_open = hu - OX;
             uint8_t t = f_ext >= f_open ? TB_F_EXT : 0;
             int32_t F = f_ext >= f_open ? f_ext : f_open;
             if (F < floor) F = NEG_INF;
-            Hn[1] = F, Fn[1] = F;
+            Nn[1] = (HF){ F, F };
             tb[0] = t | TB_F;
-            if (F > NEG_INF) first_alive = last_alive = 0;
             if (F > best) best = F, best_i = i, best_j = 0, floor = best - ydrop;
             Hleft = F;
             j = 1;
         }
         for (; j < hi_max; j++) {
-            int32_t hd = Hp[j], hu = Hp[j + 1], fu = Fp[j + 1];
+            int32_t hd = Pp[j].h, hu = Pp[j + 1].h, fu = Pp[j + 1].f;
             int32_t e_ext = E - X, e_open = Hleft - OX;
             uint8_t t = e_ext >= e_open ? TB_E_EXT : 0;
             E = e_ext >= e_open ? e_ext : e_open;
@@ -394,18 +403,21 @@ static int32_t extend(Dp *d, const uint8_t *a, int64_t alen, const uint8_t *b, i
             src = F > H ? TB_F : src;
             H = F > H ? F : H;
             // H >= E, F: a cell is alive while H is
-            bool dead = H < floor;
-            H = dead ? NEG_INF : H;
+            H = H < floor ? NEG_INF : H;
             E = E < floor ? NEG_INF : E;
             F = F < floor ? NEG_INF : F;
-            Hn[j + 1] = H, Fn[j + 1] = F;
+            Nn[j + 1] = (HF){ H, F };
             tb[j] = t | src;
-            // branch-free: at the band's edges alive and dead cells alternate
-            first_alive = (first_alive < 0 && !dead) ? j : first_alive;
-            last_alive = dead ? last_alive : j;
             if (H > best) best = H, best_i = i, best_j = j, floor = best - ydrop;
             Hleft = H;
         }
+        // the cells alive (a dead one is NEG_INF; a live one is at least the
+        // floor), found after the row: fewer registers in the loop above
+        int64_t first_alive = lo, last_alive = j - 1;
+        while (first_alive < j && Nn[first_alive + 1].h == NEG_INF) first_alive++;
+        if (first_alive == j) first_alive = -1;
+        else
+            while (Nn[last_alive + 1].h == NEG_INF) last_alive--;
         // as lastz (its note 9), a row reaches at most one column past the
         // last one: gaps in a run no further right than the band does
         stat_cells += j - lo;
@@ -413,10 +425,10 @@ static int32_t extend(Dp *d, const uint8_t *a, int64_t alen, const uint8_t *b, i
         if (first_alive < 0) break;
         // the next row reads this one over [first_alive, last_alive], padded
         int64_t w = last_alive + 1 - first_alive;
-        memmove(d->H + 1, d->Hn + (first_alive - lo) + 1, w * sizeof(int32_t));
-        memmove(d->F + 1, d->Fn + (first_alive - lo) + 1, w * sizeof(int32_t));
-        d->H[0] = d->F[0] = NEG_INF;
-        d->H[w + 1] = d->F[w + 1] = NEG_INF;
+        HF *swap = d->P; // the next row reads this one, from first_alive
+        d->P = d->N, d->N = swap;
+        if (first_alive > lo) memmove(d->P + 1, d->P + (first_alive - lo) + 1, w * sizeof(HF));
+        d->P[0] = d->P[w + 1] = (HF){ NEG_INF, NEG_INF };
         plo = first_alive, phi = last_alive + 1;
     }
     // traceback from the best cell
@@ -527,9 +539,10 @@ static int hsp_cmp(const void *a, const void *b) {
     return x->q < y->q ? -1 : (x->q > y->q);
 }
 
+/* per diagonal (t - q + m): gen << 32 | the end of its last extension
+ * (target positions fit 32 bits, checked), one word, one memory access */
 typedef struct {
-    uint32_t *stamp;
-    uint32_t *end; // target positions fit 32 bits (checked)
+    uint64_t *e;
     int64_t size;
     uint32_t gen;
 } Diagonals;
@@ -594,39 +607,61 @@ static void search(FILE *out, const SeqSet *T, const uint8_t *trev, const SeedIn
     int64_t nh = 0, hcap = 0;
     dg->gen++;
     int64_t T_n = T->n;
-    for (int64_t q = 0; q + SEED_SPAN <= m; q++) {
-        int64_t key0 = seed_key(qs + q);
+    // every query position's key first, to fetch the index ahead of use:
+    // its table entries PF_START positions ahead, the target positions they
+    // name PF_POS ahead, the diagonals of (the first few of) those PF_DIAG
+    // ahead (the lookups are cache misses, not arithmetic)
+    enum { PF_START = 16, PF_POS = 8, PF_DIAG = 4, PF_DIAG_HITS = 4 };
+    int64_t nq = m >= SEED_SPAN ? m - SEED_SPAN + 1 : 0;
+    int32_t *keys = xrealloc(NULL, (nq + PF_START) * sizeof(int32_t));
+    for (int64_t q = 0; q < nq; q++) keys[q] = (int32_t)seed_key(qs + q);
+    for (int64_t q = nq; q < nq + PF_START; q++) keys[q] = -1;
+    int nv = p->transitions ? 1 + SEED_WEIGHT : 1;
+    for (int64_t q = 0; q < nq; q++) {
+        if (keys[q + PF_START] >= 0)
+            for (int v = 0; v < nv; v++)
+                __builtin_prefetch(&ix->start[(uint32_t)keys[q + PF_START] ^ (v == 0 ? 0 : (2u << (2 * (v - 1))))]);
+        if (q + PF_POS < nq && keys[q + PF_POS] >= 0)
+            for (int v = 0; v < nv; v++)
+                __builtin_prefetch(&ix->pos[ix->start[(uint32_t)keys[q + PF_POS] ^ (v == 0 ? 0 : (2u << (2 * (v - 1))))]]);
+        if (q + PF_DIAG < nq && keys[q + PF_DIAG] >= 0)
+            for (int v = 0; v < nv; v++) {
+                uint32_t key = (uint32_t)keys[q + PF_DIAG] ^ (v == 0 ? 0 : (2u << (2 * (v - 1))));
+                uint32_t h0 = ix->start[key], h1 = ix->start[key + 1];
+                if (h1 - h0 > PF_DIAG_HITS) h1 = h0 + PF_DIAG_HITS;
+                for (uint32_t h = h0; h < h1; h++) __builtin_prefetch(&dg->e[ix->pos[h] - (q + PF_DIAG) + m]);
+            }
+        int64_t key0 = keys[q];
         if (key0 < 0) continue;
-        int nv = p->transitions ? 1 + SEED_WEIGHT : 1;
         for (int v = 0; v < nv; v++) {
             uint32_t key = (uint32_t)key0 ^ (v == 0 ? 0 : (2u << (2 * (v - 1))));
-            khiter_t k = kh_get(seed, ix->h, key);
-            if (k == kh_end(ix->h)) continue;
-            uint64_t val = kh_val(ix->h, k);
-            uint64_t start = val >> 32, cnt = val & 0xffffffffu;
-            for (uint64_t h = start; h < start + cnt; h++) {
+            uint32_t h0 = ix->start[key], h1 = ix->start[key + 1];
+            for (uint32_t h = h0; h < h1; h++) {
                 int64_t t = ix->pos[h];
                 int64_t dgi = t - q + m;
-                if (dg->stamp[dgi] == dg->gen && t < (int64_t)dg->end[dgi]) continue;
+                uint64_t de = dg->e[dgi];
+                if (de >> 32 == dg->gen && t < (int64_t)(uint32_t)de) continue;
                 // ungapped x-drop extension, within the target record
                 const Rec *tr = &T->recs[rec_of(T, t)];
+                const uint8_t *ts = T->s;
                 int64_t s = 0, bestr = 0;
                 int64_t k2, endr = 0;
-                for (k2 = 0; t + k2 < tr->off + tr->len && q + k2 < m; k2++) {
-                    s += sub_score(T->s[t + k2], qs[q + k2]);
+                int64_t lim = tr->off + tr->len - t < m - q ? tr->off + tr->len - t : m - q;
+                for (k2 = 0; k2 < lim; k2++) {
+                    s += SUB[ts[t + k2]][qs[q + k2]];
                     if (s > bestr) bestr = s, endr = k2 + 1;
                     else if (s < bestr - p->xdrop) break;
                 }
                 s = 0;
                 int64_t bestl = 0;
                 int64_t endl = 0;
-                for (k2 = 1; t - k2 >= tr->off && q - k2 >= 0; k2++) {
-                    s += sub_score(T->s[t - k2], qs[q - k2]);
+                lim = t - tr->off < q ? t - tr->off : q;
+                for (k2 = 1; k2 <= lim; k2++) {
+                    s += SUB[ts[t - k2]][qs[q - k2]];
                     if (s > bestl) bestl = s, endl = k2;
                     else if (s < bestl - p->xdrop) break;
                 }
-                dg->stamp[dgi] = dg->gen;
-                dg->end[dgi] = (uint32_t)(t + endr > t + 1 ? t + endr : t + 1);
+                dg->e[dgi] = (uint64_t)dg->gen << 32 | (uint32_t)(t + endr > t + 1 ? t + endr : t + 1);
                 int64_t score = bestl + bestr;
                 if (score < p->hspthresh) continue;
                 if (nh == hcap) hsps = xrealloc(hsps, (hcap = hcap * 2 + 1024) * sizeof(Hsp));
@@ -635,6 +670,7 @@ static void search(FILE *out, const SeqSet *T, const uint8_t *trev, const SeedIn
         }
     }
     (void)T_n;
+    free(keys);
     // 3: gapped extension of the HSPs, best first
     if (nh > 1) qsort(hsps, nh, sizeof(Hsp), hsp_cmp);
     stat_hsps += nh;
@@ -713,6 +749,78 @@ static void search(FILE *out, const SeqSet *T, const uint8_t *trev, const SeedIn
     free(left.ops), free(right.ops), free(cig), free(hsps);
 }
 
+/* the search of every unit: query record r's strand (unit 2r: plus, 2r + 1:
+ * minus) */
+typedef struct {
+    char *buf; // its alignments, as PAF
+    size_t len;
+    bool done;
+} Unit;
+
+typedef struct {
+    const SeqSet *T, *Q;
+    const uint8_t *trev;
+    const SeedIndex *ix;
+    const Params *p;
+    int64_t maxq, nu;
+    int64_t next; // the next unit to search
+    Unit *out;
+    pthread_mutex_t lock;
+    pthread_cond_t done;
+    int64_t n_aln;
+    Stats st;
+} Search;
+
+static void *search_worker(void *arg) {
+    Search *sh = arg;
+    const SeqSet *T = sh->T;
+    sub_init(); // (thread-local)
+    pa_stat = (Stats){ 0 };
+    Diagonals dg = { .size = T->n + sh->maxq + 1, .gen = 0 };
+    dg.e = calloc(dg.size, sizeof(uint64_t));
+    Occ occ = { .head = malloc((T->n + 1) * sizeof(int64_t)), .stamp = calloc(T->n + 1, sizeof(uint32_t)) };
+    uint8_t *qs = xrealloc(NULL, sh->maxq + 1), *qrev = xrealloc(NULL, sh->maxq + 1);
+    if (dg.e == NULL || occ.head == NULL || occ.stamp == NULL) {
+        fprintf(stderr, "pairalign: out of memory\n");
+        exit(1);
+    }
+    Dp dp = { 0 };
+    int64_t n_aln = 0;
+    for (int64_t u; (u = __atomic_fetch_add(&sh->next, 1, __ATOMIC_RELAXED)) < sh->nu;) {
+        const Rec *qr = &sh->Q->recs[u / 2];
+        const uint8_t *q = sh->Q->s + qr->off;
+        bool minus = u % 2;
+        for (int64_t k = 0; k < qr->len; k++) { // the strand (minus: reverse complement, case kept)
+            uint8_t c = q[minus ? qr->len - 1 - k : k];
+            qs[k] = !minus || (c & 7) >= 4 ? c : (uint8_t)((c & LOWER) | (3 - (c & 7)));
+        }
+        for (int64_t k = 0; k < qr->len; k++) qrev[k] = qs[qr->len - 1 - k];
+        Unit *o = &sh->out[u];
+        FILE *f = open_memstream(&o->buf, &o->len);
+        if (f == NULL) {
+            fprintf(stderr, "pairalign: out of memory\n");
+            exit(1);
+        }
+        search(f, T, sh->trev, sh->ix, qr->name, qs, qrev, qr->len, minus, sh->p, &dg, &dp, &occ, &n_aln);
+        if (fclose(f) != 0) {
+            fprintf(stderr, "pairalign: out of memory\n");
+            exit(1);
+        }
+        pthread_mutex_lock(&sh->lock);
+        o->done = true;
+        pthread_cond_broadcast(&sh->done);
+        pthread_mutex_unlock(&sh->lock);
+    }
+    pthread_mutex_lock(&sh->lock);
+    sh->n_aln += n_aln;
+    sh->st.ext += pa_stat.ext, sh->st.cells += pa_stat.cells, sh->st.hsps += pa_stat.hsps;
+    sh->st.t_hsp += pa_stat.t_hsp, sh->st.t_gapped += pa_stat.t_gapped;
+    pthread_mutex_unlock(&sh->lock);
+    free(dg.e), free(qs), free(qrev), free(occ.head), free(occ.stamp), free(occ.next), free(occ.q);
+    free(dp.lo), free(dp.hi), free(dp.off), free(dp.tb), free(dp.P), free(dp.N);
+    return NULL;
+}
+
 static int32_t opt_score(const char *arg, const char *name, int32_t *v) {
     size_t n = strlen(name);
     if (strncmp(arg, name, n) != 0) return 0;
@@ -724,7 +832,7 @@ int pairalign_main(int argc, char *argv[]) {
     Params p = { .step = 1, .hspthresh = 3000, .gappedthresh = -1, .xdrop = 910, .ydrop = GAP_OPEN + 300 * GAP_EXTEND,
                  .transitions = true, .max_count = 0, .contain = true };
     const char *files[2] = { NULL, NULL };
-    int nf = 0;
+    int nf = 0, nthreads = 1;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
         int32_t v;
@@ -736,6 +844,7 @@ int pairalign_main(int argc, char *argv[]) {
         else if (strcmp(a, "--notransition") == 0) p.transitions = false;
         else if (strcmp(a, "--nocontain") == 0) p.contain = false;
         else if (strncmp(a, "--maxwordcount=", 15) == 0) p.max_count = atoll(a + 15);
+        else if (strncmp(a, "--threads=", 10) == 0) nthreads = atoi(a + 10) > 0 ? atoi(a + 10) : 1;
         else if (strncmp(a, "--ambiguous=", 12) == 0 || strncmp(a, "--queryhspbest=", 15) == 0 ||
                  strncmp(a, "--format=", 9) == 0) continue;
         else if (a[0] == '-' && a[1] != '\0') {
@@ -749,12 +858,10 @@ int pairalign_main(int argc, char *argv[]) {
     }
     if (nf != 2) {
         fprintf(stderr, "usage: icactus pairalign TARGET.fa QUERY.fa [--step=N] [--hspthresh=S] [--gappedthresh=S]\n"
-                        "         [--xdrop=S] [--ydrop=S] [--notransition] [--maxwordcount=N] > out.paf\n");
+                        "         [--xdrop=S] [--ydrop=S] [--notransition] [--maxwordcount=N] [--threads=N] > out.paf\n");
         return 1;
     }
     if (p.gappedthresh < 0) p.gappedthresh = p.hspthresh;
-    for (int k = 0, c = 0; SEED[k]; k++)
-        if (SEED[k] == '1') care[c++] = k;
 
     SeqSet T = { 0 }, Q = { 0 };
     read_seqs(&T, files[0]);
@@ -768,47 +875,52 @@ int pairalign_main(int argc, char *argv[]) {
     int64_t maxq = 0;
     for (int64_t r = 0; r < Q.nrec; r++)
         if (Q.recs[r].len > maxq) maxq = Q.recs[r].len;
-    Diagonals dg = { .size = T.n + maxq + 1, .gen = 0 };
-    dg.stamp = calloc(dg.size, sizeof(uint32_t));
-    dg.end = malloc(dg.size * sizeof(uint32_t));
-    if (dg.stamp == NULL || dg.end == NULL) {
-        fprintf(stderr, "pairalign: out of memory\n");
-        return 1;
-    }
-    Dp dp = { 0 };
-    Occ occ = { .head = malloc((T.n + 1) * sizeof(int64_t)), .stamp = calloc(T.n + 1, sizeof(uint32_t)) };
-    if (occ.head == NULL || occ.stamp == NULL) {
-        fprintf(stderr, "pairalign: out of memory\n");
-        return 1;
-    }
-    uint8_t *rc = xrealloc(NULL, maxq + 1), *qrev = xrealloc(NULL, maxq + 1);
     uint8_t *trev = xrealloc(NULL, T.n + 1);
     for (int64_t k = 0; k < T.n; k++) trev[k] = T.s[T.n - 1 - k];
-    sub_init();
-    int64_t n_aln = 0;
-    for (int64_t r = 0; r < Q.nrec; r++) {
-        const Rec *qr = &Q.recs[r];
-        const uint8_t *qs = Q.s + qr->off;
-        for (int64_t k = 0; k < qr->len; k++) qrev[k] = qs[qr->len - 1 - k];
-        search(stdout, &T, trev, &ix, qr->name, qs, qrev, qr->len, false, &p, &dg, &dp, &occ, &n_aln);
-        for (int64_t k = 0; k < qr->len; k++) { // reverse complement (case kept)
-            uint8_t c = qs[qr->len - 1 - k];
-            rc[k] = (c & 7) < 4 ? (uint8_t)((c & LOWER) | (3 - (c & 7))) : c;
+    // the units, each query record's strands, are independent: searched in
+    // threads, their alignments written in order, as in one thread
+    int64_t nu = 2 * Q.nrec;
+    if (nthreads > nu) nthreads = (int)(nu > 0 ? nu : 1);
+    Search sh = { .T = &T, .Q = &Q, .trev = trev, .ix = &ix, .p = &p, .maxq = maxq, .nu = nu,
+                  .out = calloc(nu + 1, sizeof(Unit)) };
+    pthread_mutex_init(&sh.lock, NULL);
+    pthread_cond_init(&sh.done, NULL);
+    pthread_t *th = xrealloc(NULL, nthreads * sizeof(pthread_t));
+    int nstarted = 0;
+    if (nthreads > 1)
+        for (int i = 0; i < nthreads; i++) {
+            if (pthread_create(&th[nstarted], NULL, search_worker, &sh) != 0) break; // the rest: fewer threads
+            nstarted++;
         }
-        for (int64_t k = 0; k < qr->len; k++) qrev[k] = rc[qr->len - 1 - k];
-        search(stdout, &T, trev, &ix, qr->name, rc, qrev, qr->len, true, &p, &dg, &dp, &occ, &n_aln);
+    if (nstarted == 0) search_worker(&sh); // here, alone
+    else {
+        // this thread writes the units in order as they are done
+        for (int64_t u = 0; u < nu; u++) {
+            pthread_mutex_lock(&sh.lock);
+            while (!sh.out[u].done) pthread_cond_wait(&sh.done, &sh.lock);
+            pthread_mutex_unlock(&sh.lock);
+            fwrite(sh.out[u].buf, 1, sh.out[u].len, stdout);
+            free(sh.out[u].buf), sh.out[u].buf = NULL;
+        }
     }
+    for (int i = 0; i < nstarted; i++) pthread_join(th[i], NULL);
+    for (int64_t u = 0; u < nu; u++) // those not written above (search_worker run here)
+        if (sh.out[u].buf) fwrite(sh.out[u].buf, 1, sh.out[u].len, stdout), free(sh.out[u].buf);
+    int64_t n_aln = sh.n_aln;
     if (fflush(stdout) != 0) {
         fprintf(stderr, "pairalign: cannot write the output\n");
         return 1;
     }
     fprintf(stderr, "pairalign: %" PRIi64 " alignments\n", n_aln);
     if (getenv("PAIRALIGN_STATS"))
-        fprintf(stderr, "pairalign: %" PRIi64 " HSPs, %" PRIi64 " gapped extensions, %" PRIi64 " DP cells; %.2f s seeds+HSPs, %.2f s gapped\n", stat_hsps,
-                stat_ext, stat_cells, stat_t_hsp, stat_t_gapped);
-    kh_destroy(seed, ix.h);
-    free(ix.pos), free(dg.stamp), free(dg.end), free(rc), free(qrev), free(trev), free(occ.head), free(occ.stamp), free(occ.next), free(occ.q);
-    free(dp.lo), free(dp.hi), free(dp.off), free(dp.tb), free(dp.H), free(dp.F), free(dp.Hn), free(dp.Fn);
+        fprintf(stderr,
+                "pairalign: %" PRIi64 " HSPs, %" PRIi64 " gapped extensions, %" PRIi64
+                " DP cells; %.2f s seeds+HSPs, %.2f s gapped (thread time, %d threads)\n",
+                sh.st.hsps, sh.st.ext, sh.st.cells, sh.st.t_hsp, sh.st.t_gapped, nthreads);
+    free(th), free(sh.out);
+    pthread_mutex_destroy(&sh.lock);
+    pthread_cond_destroy(&sh.done);
+    free(ix.start), free(ix.pos), free(trev);
     for (int64_t r = 0; r < T.nrec; r++) free(T.recs[r].name);
     for (int64_t r = 0; r < Q.nrec; r++) free(Q.recs[r].name);
     free(T.recs), free(Q.recs), free(T.s), free(Q.s);

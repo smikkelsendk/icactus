@@ -602,6 +602,21 @@ static void run_jobs(Ctx *ctx, stList *jobs) {
     int64_t n = stList_length(jobs);
     JobPool pool = { ctx, jobs, 0 };
     int nt = ctx->threads < n ? ctx->threads : (int)n;
+    // fewer jobs than threads (a level has a few): pairalign, threaded
+    // itself (its output is the same in any number of threads), takes its
+    // share of the rest
+    int share = n > 0 ? ctx->threads / (int)n : 1;
+    if (share > 1) {
+        char *arg = stString_print("--threads=%d", share);
+        for (int64_t i = 0; i < n; i++) {
+            stList *job = stList_get(jobs, i);
+            for (int64_t k = 0; k < stList_length(job); k++) {
+                Cmd *c = stList_get(job, k);
+                if (strcmp(stList_get(c->argv, 0), "pairalign") == 0) cmd_arg(c, arg);
+            }
+        }
+        free(arg);
+    }
     if (nt <= 1) {
         job_worker(&pool);
     } else {

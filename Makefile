@@ -98,7 +98,7 @@ $(BUILD)/obj/$(V)/minimap2/main.o: XFLAGS = -Dmain=minimap2_main
 $(SRC_MM2:%.c=$(BUILD)/obj/%.o): XFLAGS += -DHAVE_KALLOC
 $(SRC_ABPOA:%.c=$(BUILD)/obj/%.o): XFLAGS += -include src/compat/abpoa_rename.h
 $(BUILD)/obj/src/mask.o: XFLAGS = -I$(V)/minimap2
-$(BUILD)/obj/src/pairalign.o: XFLAGS = -I$(V)/minimap2 -O3
+$(BUILD)/obj/src/pairalign.o: XFLAGS = -O3
 $(BUILD)/obj/src/compat/threadio.o: XFLAGS = -DCC_THREADIO_IMPL
 
 # lastz: its many generic global names are hidden by linking it into one
@@ -241,7 +241,7 @@ $(WBUILD)/obj/$(V)/minimap2/main.o: XFLAGS = -Dmain=minimap2_main
 $(SRC_MM2:%.c=$(WBUILD)/obj/%.o): XFLAGS += -DHAVE_KALLOC
 $(SRC_ABPOA:%.c=$(WBUILD)/obj/%.o): XFLAGS += -include src/compat/abpoa_rename.h -msse4.1
 $(WBUILD)/obj/src/mask.o: XFLAGS = -I$(V)/minimap2
-$(WBUILD)/obj/src/pairalign.o: XFLAGS = -I$(V)/minimap2 -O3
+$(WBUILD)/obj/src/pairalign.o: XFLAGS = -O3
 $(WBUILD)/obj/src/compat/threadio.o: XFLAGS = -DCC_THREADIO_IMPL
 $(addprefix $(WBUILD)/obj/$(V)/minimap2/, ksw2_extz2_sse.o ksw2_extd2_sse.o ksw2_exts2_sse.o): XFLAGS = -DHAVE_KALLOC -msse4.1
 $(WBUILD)/obj/$(V)/minimap2/ksw2_ll_sse.o: XFLAGS = -DHAVE_KALLOC -msse2
